@@ -1,0 +1,6 @@
+{
+  "name": "FunCol",
+  "description": "Offline-first Android companion for Indian family functions: gifts received, thermal slips, counter cash handover, expenses, and event accounts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

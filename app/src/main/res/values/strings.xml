@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">FunCol</string>
+    <string name="app_tagline">Gifts, expenses &amp; event accounts</string>
+    <string name="app_promise">Record each gift once. Know who holds the cash. Give the family a complete record.</string>
+    <string name="error_invalid_credentials">Invalid user ID or password. Use admin / admin for demo or register a new profile.</string>
+    <string name="demo_workspace_banner">Shared test workspace · Demo only</string>
+    <string name="payment_demo_notice">Demo only · no money will be collected</string>
+</resources>
