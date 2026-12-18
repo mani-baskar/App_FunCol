@@ -322,14 +322,32 @@ class FunColViewModel(val container: FunColContainer) : ViewModel() {
         }
         if (dest is AppDestination.EventWorkspace) {
             _activeEventId.value = dest.eventId
-            val mem = myMemberships.value.firstOrNull { it.eventId == dest.eventId }
-            val role = PermissionGuard.roleOf(mem)
-            _workspaceTab.value = if (role == EventRole.COUNTER_JOINER) {
-                WorkspaceTab.GIFTS_COUNTER
-            } else {
-                WorkspaceTab.OVERVIEW
-            }
             _moreSubScreen.value = MoreSubScreen.HUB
+            val cachedMem = myMemberships.value.firstOrNull { it.eventId == dest.eventId }
+            if (cachedMem != null) {
+                val role = PermissionGuard.roleOf(cachedMem)
+                _workspaceTab.value = if (role == EventRole.COUNTER_JOINER) {
+                    WorkspaceTab.GIFTS_COUNTER
+                } else {
+                    WorkspaceTab.OVERVIEW
+                }
+            } else {
+                // Membership may have just been persisted (e.g., right after Wi-Fi join); resolve from Room directly
+                viewModelScope.launch {
+                    val freshMem = repository.db.membershipDao().getMembership(
+                        dest.eventId,
+                        repository.deviceIdentity.deviceId
+                    )
+                    if (_activeEventId.value == dest.eventId) {
+                        val role = PermissionGuard.roleOf(freshMem)
+                        _workspaceTab.value = if (role == EventRole.COUNTER_JOINER) {
+                            WorkspaceTab.GIFTS_COUNTER
+                        } else {
+                            WorkspaceTab.OVERVIEW
+                        }
+                    }
+                }
+            }
         }
         _destination.value = dest
     }
@@ -699,26 +717,27 @@ class FunColViewModel(val container: FunColContainer) : ViewModel() {
         humanEventId: String,
         verificationCode: String,
         secretToken: String,
-        onJoined: (EventEntity) -> Unit
+        onResult: (Result<EventEntity>) -> Unit
     ) {
         viewModelScope.launch {
             val name = session.value?.displayName ?: "Counter Staff"
-            wifiSyncEngine.requestJoinOverWifi(
+            val result = wifiSyncEngine.requestJoinOverWifi(
                 host = host,
                 port = port,
                 humanEventId = humanEventId,
                 verificationCode = verificationCode,
                 secretToken = secretToken,
                 joinerDisplayName = name
-            ).fold(
+            )
+            result.fold(
                 onSuccess = { ev ->
                     postMessage("Joined ${ev.name}!")
-                    onJoined(ev)
                 },
                 onFailure = { err ->
                     postMessage(err.message ?: "Could not join event.")
                 }
             )
+            onResult(result)
         }
     }
 

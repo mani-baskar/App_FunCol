@@ -86,7 +86,16 @@ data class FunColStrings(
     val callAction: String,
     val pickContact: String,
     val saveToPhone: String,
-    val dictate: String
+    val dictate: String,
+    val activeLanguageHeading: String,
+    val languagePreserveHint: String,
+    val preferredGiftTermHeading: String,
+    val readinessChecksHeading: String,
+    val readinessUiTitle: String,
+    val readinessUiStatus: String,
+    val readinessSpeechTitle: String,
+    val readinessTamilFontTitle: String,
+    val readinessTamilFontStatus: String
 )
 
 fun stringsFor(language: AppLanguage, term: GiftTerm): FunColStrings {
@@ -130,7 +139,7 @@ fun stringsFor(language: AppLanguage, term: GiftTerm): FunColStrings {
             tasks = "Tasks",
             more = "More",
             counter = "Counter",
-            addGift = "Add gift",
+            addGift = "Add $giftLabel",
             recordPayment = "Record payment",
             saveOnly = "Save only",
             saveAndPrint = "Save & print",
@@ -168,7 +177,16 @@ fun stringsFor(language: AppLanguage, term: GiftTerm): FunColStrings {
             callAction = "Call",
             pickContact = "Pick contact",
             saveToPhone = "Save to phone",
-            dictate = "Speak"
+            dictate = "Speak",
+            activeLanguageHeading = "Active Language (English + 1 Regional Pack)",
+            languagePreserveHint = "Switching preserves every historic guest name and receipt in its original script.",
+            preferredGiftTermHeading = "Preferred Gift Term",
+            readinessChecksHeading = "Readiness Checks",
+            readinessUiTitle = "UI translation (English & Tamil)",
+            readinessUiStatus = "Bundled offline · Ready",
+            readinessSpeechTitle = "On-device speech dictation",
+            readinessTamilFontTitle = "58mm Tamil thermal print font",
+            readinessTamilFontStatus = "Noto Sans Tamil bundled · Ready"
         )
         AppLanguage.TAMIL -> FunColStrings(
             language = language,
@@ -205,7 +223,7 @@ fun stringsFor(language: AppLanguage, term: GiftTerm): FunColStrings {
             tasks = "பணிகள்",
             more = "மேலும்",
             counter = "கவுண்டர்",
-            addGift = "பரிசு சேர்",
+            addGift = "$giftLabel சேர்",
             recordPayment = "பணம் பதிவிடு",
             saveOnly = "சேமி மட்டும்",
             saveAndPrint = "சேமி & அச்சிடு",
@@ -243,7 +261,16 @@ fun stringsFor(language: AppLanguage, term: GiftTerm): FunColStrings {
             callAction = "அழை",
             pickContact = "தொடர்பு எடு",
             saveToPhone = "தொடர்பில் சேமி",
-            dictate = "பேசுக"
+            dictate = "பேசுக",
+            activeLanguageHeading = "செயலில் உள்ள மொழி (ஆங்கிலம் + தமிழ்)",
+            languagePreserveHint = "மொழியை மாற்றினாலும் பழைய விருந்தினர் பெயர்களும் ரசீதுகளும் அதே எழுத்தில் பாதுகாக்கப்படும்.",
+            preferredGiftTermHeading = "விருப்பப் பரிசு சொல்",
+            readinessChecksHeading = "தயார்நிலை சரிபார்ப்பு",
+            readinessUiTitle = "திரை மொழிபெயர்ப்பு (ஆங்கிலம் & தமிழ்)",
+            readinessUiStatus = "இணையமின்றி தயார் · Ready",
+            readinessSpeechTitle = "சாதனக் குரல் பதிவு (Speech)",
+            readinessTamilFontTitle = "58mm தமிழ் அச்சு எழுத்துரு",
+            readinessTamilFontStatus = "Noto Sans Tamil இணைக்கப்பட்டுள்ளது · Ready"
         )
     }
 }

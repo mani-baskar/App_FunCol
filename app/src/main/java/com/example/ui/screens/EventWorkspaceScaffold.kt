@@ -75,11 +75,17 @@ fun EventWorkspaceScreen(
 ) {
     val strings = LocalStrings.current
     val event = state.event ?: return
-    val role = PermissionGuard.roleOf(state.membership)
+    val membership = state.membership ?: return
+    val role = PermissionGuard.roleOf(membership)
     val isPlannerEvent = event.createdByProfile == UserProfileType.MANAGER.name
+    val effectiveTab = when {
+        role == EventRole.COUNTER_JOINER && activeTab != WorkspaceTab.GIFTS_COUNTER && activeTab != WorkspaceTab.MORE ->
+            WorkspaceTab.GIFTS_COUNTER
+        else -> activeTab
+    }
 
     BackHandler {
-        if (activeTab == WorkspaceTab.MORE && moreSubScreen != MoreSubScreen.HUB) {
+        if (effectiveTab == WorkspaceTab.MORE && moreSubScreen != MoreSubScreen.HUB) {
             vm.openMoreSubScreen(MoreSubScreen.HUB)
         } else {
             onBackToHome()
@@ -108,7 +114,7 @@ fun EventWorkspaceScreen(
     }
 
     val topTitle = when {
-        activeTab == WorkspaceTab.MORE && moreSubScreen != MoreSubScreen.HUB -> when (moreSubScreen) {
+        effectiveTab == WorkspaceTab.MORE && moreSubScreen != MoreSubScreen.HUB -> when (moreSubScreen) {
             MoreSubScreen.TEAM_SYNC -> strings.team
             MoreSubScreen.PRINT_STUDIO -> strings.printStudio
             MoreSubScreen.CLOSE_REPORTS -> strings.closeEvent
@@ -135,7 +141,7 @@ fun EventWorkspaceScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = {
-                            if (activeTab == WorkspaceTab.MORE && moreSubScreen != MoreSubScreen.HUB) {
+                            if (effectiveTab == WorkspaceTab.MORE && moreSubScreen != MoreSubScreen.HUB) {
                                 vm.openMoreSubScreen(MoreSubScreen.HUB)
                             } else {
                                 onBackToHome()
@@ -153,7 +159,7 @@ fun EventWorkspaceScreen(
             NavigationBar {
                 navItems.forEach { item ->
                     NavigationBarItem(
-                        selected = activeTab == item.tab,
+                        selected = effectiveTab == item.tab,
                         onClick = { vm.selectWorkspaceTab(item.tab) },
                         icon = { Icon(item.icon, contentDescription = item.label) },
                         label = { Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -174,7 +180,7 @@ fun EventWorkspaceScreen(
                     .widthIn(max = 720.dp)
                     .fillMaxSize()
             ) {
-                when (activeTab) {
+                when (effectiveTab) {
                     WorkspaceTab.OVERVIEW -> {
                         if (isPlannerEvent) {
                             PlannerOverviewScreen(

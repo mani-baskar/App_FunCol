@@ -44,6 +44,8 @@ data class FamilyAccountingSummary(
     val totalCashAwaitingHandoverPaise: Long,
     val familyNetCashFlowPaise: Long,
     val activeGiftCount: Int,
+    val confirmedGiftCount: Int,
+    val pendingGiftCount: Int,
     val isProvisional: Boolean,
     val stationSummaries: List<StationCashSummary>
 )
@@ -98,6 +100,8 @@ object AccountingEngine {
 
         val stationCashMap = mutableMapOf<String, Long>()
         val stationSequences = mutableMapOf<String, MutableList<Int>>()
+        val confirmedGiftIds = mutableSetOf<String>()
+        val pendingGiftIds = mutableSetOf<String>()
 
         activeGifts.forEach { gift ->
             stationSequences.getOrPut(gift.stationCode) { mutableListOf() }.add(gift.stationSequence)
@@ -110,21 +114,38 @@ object AccountingEngine {
                     "CONFIRMED" -> {
                         confirmedMonetary += line.amountPaise
                         confirmedCash += line.amountPaise
+                        confirmedGiftIds.add(parent.giftId)
                         stationCashMap[parent.stationCode] =
                             (stationCashMap[parent.stationCode] ?: 0L) + line.amountPaise
                     }
-                    "PENDING" -> pendingMonetary += line.amountPaise
+                    "PENDING" -> {
+                        pendingMonetary += line.amountPaise
+                        pendingGiftIds.add(parent.giftId)
+                    }
                 }
                 "UPI", "BANK", "CHEQUE" -> when (line.paymentStatus) {
                     "CONFIRMED" -> {
                         confirmedMonetary += line.amountPaise
                         confirmedDigital += line.amountPaise
+                        confirmedGiftIds.add(parent.giftId)
                     }
-                    "PENDING" -> pendingMonetary += line.amountPaise
+                    "PENDING" -> {
+                        pendingMonetary += line.amountPaise
+                        pendingGiftIds.add(parent.giftId)
+                    }
                 }
-                "GOLD" -> goldMg += line.weightMg
-                "SILVER" -> silverMg += line.weightMg
-                "ARTICLE" -> articleCount += line.quantity.coerceAtLeast(1)
+                "GOLD" -> {
+                    goldMg += line.weightMg
+                    confirmedGiftIds.add(parent.giftId)
+                }
+                "SILVER" -> {
+                    silverMg += line.weightMg
+                    confirmedGiftIds.add(parent.giftId)
+                }
+                "ARTICLE" -> {
+                    articleCount += line.quantity.coerceAtLeast(1)
+                    confirmedGiftIds.add(parent.giftId)
+                }
             }
         }
 
@@ -197,6 +218,8 @@ object AccountingEngine {
             totalCashAwaitingHandoverPaise = awaitingHandover,
             familyNetCashFlowPaise = familyNetFlow,
             activeGiftCount = activeGifts.size,
+            confirmedGiftCount = confirmedGiftIds.size,
+            pendingGiftCount = pendingGiftIds.size,
             isProvisional = hasUnacknowledgedStations || anyPendingReview,
             stationSummaries = stationSummaries
         )

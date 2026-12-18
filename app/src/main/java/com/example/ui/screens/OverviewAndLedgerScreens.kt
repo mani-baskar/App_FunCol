@@ -96,7 +96,7 @@ fun FamilyOverviewScreen(
     val event = state.event ?: return
     val summary = state.familySummary
 
-    if (summary == null) {
+    if (summary == null || !PermissionGuard.canViewAllGuestMoney(state.membership)) {
         Column(modifier = Modifier.padding(16.dp)) {
             RestrictedScopeNotice("Guest gift totals are hidden for your event role.")
         }
@@ -109,10 +109,11 @@ fun FamilyOverviewScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
+            val pendingCountSuffix = if (summary.pendingGiftCount > 0) " (${summary.pendingGiftCount} pending)" else ""
             HeroLedgerCard(
                 title = strings.gifts,
                 primaryAmount = IndianFormatters.formatRupees(summary.confirmedMonetaryGiftsPaise, hideAmounts),
-                subtitle = "${summary.activeGiftCount} confirmed entries · Pending transfers: ${IndianFormatters.formatRupees(summary.pendingMonetaryGiftsPaise, hideAmounts)}",
+                subtitle = "${summary.confirmedGiftCount} confirmed entries · Pending transfers: ${IndianFormatters.formatRupees(summary.pendingMonetaryGiftsPaise, hideAmounts)}$pendingCountSuffix",
                 badgeText = if (summary.isProvisional) "PROVISIONAL" else if (event.isSample) "DEMO SAMPLE" else null,
                 hideAmounts = hideAmounts,
                 onToggleHide = onToggleHide,

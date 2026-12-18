@@ -683,8 +683,22 @@ class EncryptedArchiveManager(private val repository: FunColRepository) {
         val eventId = root.getString("eventId")
         val sourceDeviceId = root.getString("sourceDeviceId")
         val ops = root.getJSONArray("operations")
+        val alreadyExistingUuids = mutableSetOf<String>()
+        for (i in 0 until ops.length()) {
+            val uuid = ops.optJSONObject(i)?.optString("operationUuid").orEmpty()
+            if (uuid.isNotBlank() && repository.db.printAndSyncDao().getSyncOperation(uuid) != null) {
+                alreadyExistingUuids.add(uuid)
+            }
+        }
         val (acked, quarantined) = repository.ingestIncomingOperations(eventId, sourceDeviceId, ops).getOrThrow()
-        "Imported ${acked.size} entries (${quarantined.size} quarantined for review)."
+        val newlyApplied = acked.count { it !in alreadyExistingUuids }
+        val newlyQuarantined = quarantined.count { it !in alreadyExistingUuids }
+        val skippedDuplicates = acked.count { it in alreadyExistingUuids } + quarantined.count { it in alreadyExistingUuids }
+        if (skippedDuplicates > 0) {
+            "Imported $newlyApplied new entries ($skippedDuplicates already existed, $newlyQuarantined quarantined for review)."
+        } else {
+            "Imported $newlyApplied new entries ($newlyQuarantined quarantined for review)."
+        }
     }
 
     private fun encryptString(plaintext: String, passphrase: String): ByteArray {
@@ -705,15 +719,21 @@ class EncryptedArchiveManager(private val repository: FunColRepository) {
     }
 
     private fun decryptToString(bytes: ByteArray, passphrase: String): String {
-        val envelope = JSONObject(String(bytes, Charsets.UTF_8))
-        val salt = Base64.decode(envelope.getString("salt"), Base64.NO_WRAP)
-        val iv = Base64.decode(envelope.getString("iv"), Base64.NO_WRAP)
-        val data = Base64.decode(envelope.getString("data"), Base64.NO_WRAP)
-        val key = deriveKey(passphrase, salt)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        val plainBytes = cipher.doFinal(data)
-        return String(plainBytes, Charsets.UTF_8)
+        try {
+            val envelope = JSONObject(String(bytes, Charsets.UTF_8))
+            val salt = Base64.decode(envelope.getString("salt"), Base64.NO_WRAP)
+            val iv = Base64.decode(envelope.getString("iv"), Base64.NO_WRAP)
+            val data = Base64.decode(envelope.getString("data"), Base64.NO_WRAP)
+            val key = deriveKey(passphrase, salt)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            val plainBytes = cipher.doFinal(data)
+            return String(plainBytes, Charsets.UTF_8)
+        } catch (e: Exception) {
+            throw IllegalArgumentException(
+                "Incorrect recovery passphrase or corrupted backup file. Your live data was not changed."
+            )
+        }
     }
 
     private fun deriveKey(passphrase: String, salt: ByteArray): SecretKeySpec {

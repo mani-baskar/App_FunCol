@@ -3,6 +3,7 @@ package com.example.transfer
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import com.example.data.FunColRepository
 import com.example.data.db.EventEntity
 import com.example.data.db.EventMembershipEntity
@@ -22,13 +23,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.ConnectException
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -58,6 +63,7 @@ data class OwnerHostStatus(
     val eventId: String? = null,
     val humanEventId: String? = null,
     val localIp: String = "",
+    val alternateIps: List<String> = emptyList(),
     val port: Int = 0,
     val activeInvite: InvitationEntity? = null,
     val statusMessage: String = "Local Wi-Fi session inactive"
@@ -81,11 +87,15 @@ class LocalWifiSyncEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nsdManager: NsdManager? =
         runCatching { context.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull()
+    private val wifiManager: WifiManager? =
+        runCatching { context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager }.getOrNull()
 
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var hostMulticastLock: WifiManager.MulticastLock? = null
+    private var scanMulticastLock: WifiManager.MulticastLock? = null
 
     private val failedAttempts = AtomicInteger(0)
     private val pendingMap = ConcurrentHashMap<String, PendingJoinRequest>()
@@ -102,7 +112,7 @@ class LocalWifiSyncEngine(
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
-    fun getLocalWifiIpv4(): String {
+    fun getAllLocalIpv4Addresses(): List<String> {
         return runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             val candidates = mutableListOf<Pair<Int, String>>()
@@ -110,19 +120,42 @@ class LocalWifiSyncEngine(
                 if (!ni.isUp || ni.isLoopback) continue
                 val name = ni.name.lowercase()
                 val priority = when {
-                    name.startsWith("wlan") || name.startsWith("ap") -> 1
+                    name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan") -> 1
                     name.startsWith("eth") || name.startsWith("en") -> 2
+                    name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("tun") -> 4
                     else -> 3
                 }
                 for (addr in ni.inetAddresses.toList()) {
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
                         val host = addr.hostAddress ?: continue
                         candidates.add(priority to host)
                     }
                 }
             }
-            candidates.minByOrNull { it.first }?.second ?: "127.0.0.1"
-        }.getOrDefault("127.0.0.1")
+            candidates
+                .sortedBy { it.first }
+                .map { it.second }
+                .distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    fun getLocalWifiIpv4(): String {
+        return getAllLocalIpv4Addresses().firstOrNull() ?: "127.0.0.1"
+    }
+
+    private fun acquireMulticastLock(tag: String): WifiManager.MulticastLock? {
+        return runCatching {
+            wifiManager?.createMulticastLock(tag)?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+    }
+
+    private fun releaseMulticastLock(lock: WifiManager.MulticastLock?) {
+        runCatching {
+            if (lock != null && lock.isHeld) lock.release()
+        }
     }
 
     suspend fun startOwnerHost(
@@ -132,10 +165,15 @@ class LocalWifiSyncEngine(
     ): Result<OwnerHostStatus> = withContext(Dispatchers.IO) {
         runCatching {
             stopOwnerHost()
-            val socket = ServerSocket(0)
+            val socket = ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(0))
+            }
             serverSocket = socket
             val port = socket.localPort
-            val ip = getLocalWifiIpv4()
+            val allIps = getAllLocalIpv4Addresses()
+            val ip = allIps.firstOrNull() ?: "127.0.0.1"
+            val alternates = allIps.drop(1)
             val updatedInvite = invite?.copy(endpoint = "$ip:$port")
             if (updatedInvite != null) {
                 repository.db.membershipDao().upsertInvitation(updatedInvite)
@@ -146,6 +184,7 @@ class LocalWifiSyncEngine(
                 eventId = eventId,
                 humanEventId = humanEventId,
                 localIp = ip,
+                alternateIps = alternates,
                 port = port,
                 activeInvite = updatedInvite,
                 statusMessage = "Hosting on Wi-Fi ($ip:$port)"
@@ -153,12 +192,15 @@ class LocalWifiSyncEngine(
             _hostStatus.value = status
             failedAttempts.set(0)
 
+            hostMulticastLock = acquireMulticastLock("FunColHostMdns")
             registerNsdService(humanEventId, port)
 
             acceptJob = scope.launch {
                 while (!socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
-                    launch { handleClientSocket(client) }
+                    launch {
+                        runCatching { handleClientSocket(client) }
+                    }
                 }
             }
             status
@@ -183,6 +225,8 @@ class LocalWifiSyncEngine(
             runCatching { nsdManager?.unregisterService(listener) }
         }
         registrationListener = null
+        releaseMulticastLock(hostMulticastLock)
+        hostMulticastLock = null
         pendingMap.values.forEach { it.decision.complete(false) }
         pendingMap.clear()
         _pendingRequests.value = emptyList()
@@ -216,6 +260,7 @@ class LocalWifiSyncEngine(
 
     private suspend fun handleClientSocket(client: Socket) {
         client.use { sock ->
+            sock.tcpNoDelay = true
             sock.soTimeout = 45_000
             val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
             val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8))
@@ -370,6 +415,7 @@ class LocalWifiSyncEngine(
         stopScanningLocalWifi()
         val manager = nsdManager ?: return
         _isScanning.value = true
+        scanMulticastLock = acquireMulticastLock("FunColScanMdns")
         val found = ConcurrentHashMap<String, DiscoveredOwnerPeer>()
 
         val listener = object : NsdManager.DiscoveryListener {
@@ -424,6 +470,8 @@ class LocalWifiSyncEngine(
             runCatching { nsdManager?.stopServiceDiscovery(listener) }
         }
         discoveryListener = null
+        releaseMulticastLock(scanMulticastLock)
+        scanMulticastLock = null
         _isScanning.value = false
     }
 
@@ -561,17 +609,32 @@ class LocalWifiSyncEngine(
     }
 
     private fun sendFrame(host: String, port: Int, payload: JSONObject, timeoutMs: Int): JSONObject {
-        Socket().use { sock ->
-            sock.connect(InetSocketAddress(host, port), 5_000)
-            sock.soTimeout = timeoutMs
-            val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8))
-            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
-            writer.write(payload.toString())
-            writer.newLine()
-            writer.flush()
-            val line = reader.readLine()
-                ?: throw IllegalStateException("Owner closed connection before replying.")
-            return JSONObject(line)
+        try {
+            Socket().use { sock ->
+                sock.tcpNoDelay = true
+                sock.connect(InetSocketAddress(host, port), 5_000)
+                sock.soTimeout = timeoutMs
+                val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8))
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                writer.write(payload.toString())
+                writer.newLine()
+                writer.flush()
+                val line = reader.readLine()
+                    ?: throw IllegalStateException("Owner closed connection before replying.")
+                return JSONObject(line)
+            }
+        } catch (e: UnknownHostException) {
+            throw IllegalStateException("Invalid Owner Wi-Fi address: $host")
+        } catch (e: ConnectException) {
+            throw IllegalStateException(
+                "Could not connect to Owner at $host:$port. Confirm both phones are on the same Wi-Fi and Owner tapped Generate Wi-Fi Invite."
+            )
+        } catch (e: SocketTimeoutException) {
+            throw IllegalStateException(
+                "Connection timed out waiting for Owner at $host:$port. Check Wi-Fi network isolation or ask Owner to tap Approve."
+            )
+        } catch (e: IOException) {
+            throw IllegalStateException("Wi-Fi transfer error ($host:$port): ${e.message ?: "network unreachable"}")
         }
     }
 

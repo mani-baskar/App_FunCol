@@ -18,13 +18,21 @@ object PlatformIntents {
     fun dialOrCopyPhone(context: Context, phone: String): Boolean {
         val clean = phone.trim()
         if (clean.isBlank()) return false
-        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean"))
-        return if (dialIntent.resolveActivity(context.packageManager) != null) {
+        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(clean)}")).apply {
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return try {
             context.startActivity(dialIntent)
             true
-        } else {
+        } catch (_: android.content.ActivityNotFoundException) {
             copyToClipboard(context, "Phone", clean)
             Toast.makeText(context, "No dialer found. Copied $clean", Toast.LENGTH_SHORT).show()
+            false
+        } catch (_: Exception) {
+            copyToClipboard(context, "Phone", clean)
+            Toast.makeText(context, "Could not open dialer. Copied $clean", Toast.LENGTH_SHORT).show()
             false
         }
     }

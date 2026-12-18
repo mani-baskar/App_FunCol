@@ -66,10 +66,36 @@ class FunColDomainUnitTest {
         assertEquals(150_200L, summary.confirmedMonetaryGiftsPaise) // ₹1,502
         assertEquals(200_100L, summary.pendingMonetaryGiftsPaise)   // ₹2,001 pending excluded
         assertEquals(2000L, summary.goldWeightMg)                   // 2 g gold separate
+        assertEquals(3, summary.confirmedGiftCount)                 // g3 has confirmed gold so counts as confirmed
+        assertEquals(1, summary.pendingGiftCount)                   // g3 also has a pending ₹2,001 bank line
         assertEquals(-849_800L, summary.familyNetCashFlowPaise)     // -₹8,498
         val stationA = summary.stationSummaries.first { it.stationCode == "A" }
         assertEquals(20_100L, stationA.expectedCashPaise)           // ₹201 expected
         assertEquals(-100L, stationA.variancePaise)                 // ₹1 short
+    }
+
+    @Test
+    fun `TC12 pending-only UPI gift is excluded from confirmedGiftCount and confirmed rupee total`() {
+        val g1 = GiftEntity("g1", "e1", "sub1", "op1", "A", 1, "A-0001", guestName = "Ravi", normalizedGuestName = "ravi", operatorName = "Op", operatorDeviceId = "dev1", sourceTimeMillis = 1000L)
+        val g2 = GiftEntity("g2", "e1", "sub2", "op2", "A", 2, "A-0002", guestName = "Meena", normalizedGuestName = "meena", operatorName = "Op", operatorDeviceId = "dev1", sourceTimeMillis = 2000L)
+        val lines = listOf(
+            GiftLineEntity("l1", "g1", "e1", "CASH", 100_100L, "CONFIRMED"),
+            GiftLineEntity("l2", "g2", "e1", "UPI", 200_100L, "PENDING")
+        )
+        val summary = AccountingEngine.computeFamilySummary(
+            budgetPaise = 0L,
+            gifts = listOf(g1, g2),
+            lines = lines,
+            expenses = emptyList(),
+            handovers = emptyList(),
+            cashCounts = emptyList(),
+            stationOpeningFloats = mapOf("A" to 0L)
+        )
+        assertEquals(2, summary.activeGiftCount)
+        assertEquals(1, summary.confirmedGiftCount)
+        assertEquals(1, summary.pendingGiftCount)
+        assertEquals(100_100L, summary.confirmedMonetaryGiftsPaise)
+        assertEquals(200_100L, summary.pendingMonetaryGiftsPaise)
     }
 
     @Test

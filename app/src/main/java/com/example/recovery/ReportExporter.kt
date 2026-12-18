@@ -142,8 +142,8 @@ class ReportExporter(
         canvas.drawText("Financial Summary", 36f, y, headingPaint)
         y += 18f
         val summaryLines = listOf(
-            "Confirmed Monetary Gifts: ${IndianFormatters.formatRupees(summary.confirmedMonetaryGiftsPaise)} (${summary.activeGiftCount} active entries)",
-            "Pending Transfers (excluded from confirmed): ${IndianFormatters.formatRupees(summary.pendingMonetaryGiftsPaise)}",
+            "Confirmed Monetary Gifts: ${IndianFormatters.formatRupees(summary.confirmedMonetaryGiftsPaise)} (${summary.confirmedGiftCount} confirmed entries)",
+            "Pending Transfers (excluded from confirmed): ${IndianFormatters.formatRupees(summary.pendingMonetaryGiftsPaise)} (${summary.pendingGiftCount} pending entries)",
             "Gold: ${IndianFormatters.formatWeightMg(summary.goldWeightMg)}  |  Silver: ${IndianFormatters.formatWeightMg(summary.silverWeightMg)}  |  Articles: ${summary.articleCount}",
             "Expenses Booked: ${IndianFormatters.formatRupees(summary.expensesBookedPaise)}  |  Paid: ${IndianFormatters.formatRupees(summary.expensesPaidPaise)}  |  Unpaid: ${IndianFormatters.formatRupees(summary.unpaidCommitmentsPaise)}",
             "Family Net Cash Flow: ${IndianFormatters.formatRupees(summary.familyNetCashFlowPaise)}  |  Cash Awaiting Handover: ${IndianFormatters.formatRupees(summary.totalCashAwaitingHandoverPaise)}"

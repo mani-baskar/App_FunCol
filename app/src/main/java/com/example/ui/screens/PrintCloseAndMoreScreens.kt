@@ -45,7 +45,9 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
+import android.widget.Toast
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Warning
@@ -596,19 +598,64 @@ fun CloseEventScreen(
     }
 
     var stationCode by rememberSaveable { mutableStateOf("A") }
-    var c500 by rememberSaveable { mutableStateOf("0") }
-    var c200 by rememberSaveable { mutableStateOf("0") }
-    var c100 by rememberSaveable { mutableStateOf("0") }
-    var c50 by rememberSaveable { mutableStateOf("0") }
-    var c20 by rememberSaveable { mutableStateOf("0") }
-    var c10 by rememberSaveable { mutableStateOf("0") }
-    var coinsRs by rememberSaveable { mutableStateOf("0") }
-    var varianceReason by rememberSaveable { mutableStateOf("") }
+    val latestCount = remember(state.cashCounts, stationCode) {
+        state.cashCounts
+            .filter { it.stationCode == stationCode }
+            .maxByOrNull { it.createdAt }
+    }
+    var c500 by remember(stationCode, latestCount?.countId) { mutableStateOf((latestCount?.d500 ?: 0).toString()) }
+    var c200 by remember(stationCode, latestCount?.countId) { mutableStateOf((latestCount?.d200 ?: 0).toString()) }
+    var c100 by remember(stationCode, latestCount?.countId) { mutableStateOf((latestCount?.d100 ?: 0).toString()) }
+    var c50 by remember(stationCode, latestCount?.countId) { mutableStateOf((latestCount?.d50 ?: 0).toString()) }
+    var c20 by remember(stationCode, latestCount?.countId) { mutableStateOf((latestCount?.d20 ?: 0).toString()) }
+    var c10 by remember(stationCode, latestCount?.countId) { mutableStateOf((latestCount?.d10 ?: 0).toString()) }
+    var coinsRs by remember(stationCode, latestCount?.countId) {
+        val cPaise = latestCount?.coinsPaise ?: 0L
+        mutableStateOf(
+            if (cPaise == 0L) "0"
+            else if (cPaise % 100L == 0L) (cPaise / 100L).toString()
+            else String.format("%.2f", cPaise / 100.0)
+        )
+    }
+    var varianceReason by remember(stationCode, latestCount?.countId) { mutableStateOf(latestCount?.reason.orEmpty()) }
 
     var handoverAmount by rememberSaveable { mutableStateOf("") }
     var handoverDirection by rememberSaveable { mutableStateOf("TO_OWNER") }
     var includePhones by rememberSaveable { mutableStateOf(false) }
     var showReopenDialog by remember { mutableStateOf(false) }
+    var pendingSaveFile by remember { mutableStateOf<File?>(null) }
+
+    val savePdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val src = pendingSaveFile
+        if (uri != null && src != null && src.exists()) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { it.copyTo(out) }
+                }
+            }.onSuccess {
+                Toast.makeText(context, "Saved PDF report to device.", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "Could not save PDF: ${it.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        pendingSaveFile = null
+    }
+
+    val saveCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val src = pendingSaveFile
+        if (uri != null && src != null && src.exists()) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { it.copyTo(out) }
+                }
+            }.onSuccess {
+                Toast.makeText(context, "Saved CSV register to device.", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "Could not save CSV: ${it.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        pendingSaveFile = null
+    }
 
     val countedPaise = ((c500.toLongOrNull() ?: 0L) * 500L +
         (c200.toLongOrNull() ?: 0L) * 200L +
@@ -701,6 +748,40 @@ fun CloseEventScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("3. Physical denomination count (Station $stationCode)", style = MaterialTheme.typography.titleMedium)
+                    if (latestCount != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Last saved count: ${IndianFormatters.formatRupees(latestCount.totalCountedPaise, hideAmounts)}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontFamily = MonoFontFamily
+                                    )
+                                    Text(
+                                        text = "Saved ${IndianFormatters.formatTimestamp(latestCount.createdAt)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                                StatusPill(
+                                    text = when {
+                                        latestCount.variancePaise == 0L -> "Matched"
+                                        latestCount.variancePaise < 0L -> "Short ${IndianFormatters.formatRupees(-latestCount.variancePaise, hideAmounts)}"
+                                        else -> "Over ${IndianFormatters.formatRupees(latestCount.variancePaise, hideAmounts)}"
+                                    },
+                                    tone = if (latestCount.variancePaise == 0L) StatusTone.SUCCESS else StatusTone.ERROR
+                                )
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = c500, onValueChange = { c500 = it.filter(Char::isDigit) }, label = { Text("₹500") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
                         OutlinedTextField(value = c200, onValueChange = { c200 = it.filter(Char::isDigit) }, label = { Text("₹200") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
@@ -776,6 +857,19 @@ fun CloseEventScreen(
                         Button(
                             onClick = {
                                 onExportPdf(includePhones) { f ->
+                                    pendingSaveFile = f
+                                    savePdfLauncher.launch(f.name)
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) {
+                            Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save PDF")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onExportPdf(includePhones) { f ->
                                     PlatformIntents.shareFile(context, f, "application/pdf", "Share FunCol PDF Register")
                                 }
                             },
@@ -783,7 +877,22 @@ fun CloseEventScreen(
                         ) {
                             Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Export PDF")
+                            Text("Share PDF")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                onExportCsv(includePhones) { f ->
+                                    pendingSaveFile = f
+                                    saveCsvLauncher.launch(f.name)
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) {
+                            Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save CSV")
                         }
                         OutlinedButton(
                             onClick = {
@@ -795,7 +904,7 @@ fun CloseEventScreen(
                         ) {
                             Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Export CSV")
+                            Text("Share CSV")
                         }
                     }
                 }
@@ -872,6 +981,25 @@ fun BackupRestoreScreen(
     var passphrase by rememberSaveable { mutableStateOf("") }
     var confirmPass by rememberSaveable { mutableStateOf("") }
     var restorePass by rememberSaveable { mutableStateOf("") }
+    var pendingBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+    val saveBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val bytes = pendingBackupBytes
+        if (uri != null && bytes != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                }
+            }.onSuccess {
+                Toast.makeText(context, "Encrypted backup saved to device.", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "Could not save backup: ${it.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        pendingBackupBytes = null
+    }
 
     val openArchiveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -934,16 +1062,36 @@ fun BackupRestoreScreen(
                                 enabled = selectedEventId.isNotBlank() && passphrase.length >= 6 && passphrase == confirmPass,
                                 onClick = {
                                     onCreateBackup(selectedEventId, passphrase) { bytes, filename ->
-                                        val dir = File(context.filesDir, "exports").apply { mkdirs() }
-                                        val f = File(dir, filename).apply { writeBytes(bytes) }
-                                        PlatformIntents.shareFile(context, f, "application/octet-stream", "Save encrypted FunCol backup")
+                                        pendingBackupBytes = bytes
+                                        saveBackupLauncher.launch(filename)
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("backup_save_device_btn")
+                            ) {
+                                Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save to device (.funcolbak)")
+                            }
+                            OutlinedButton(
+                                enabled = selectedEventId.isNotBlank() && passphrase.length >= 6 && passphrase == confirmPass,
+                                onClick = {
+                                    onCreateBackup(selectedEventId, passphrase) { bytes, filename ->
+                                        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+                                        val f = File(dir, filename).apply { writeBytes(bytes) }
+                                        PlatformIntents.shareFile(context, f, "application/octet-stream", "Share encrypted FunCol backup")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("backup_share_btn")
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Export encrypted .funcolbak")
+                                Text("Share encrypted .funcolbak")
                             }
                         }
                     }
@@ -1019,6 +1167,7 @@ fun LanguageSettingsScreen(
     onBack: (() -> Unit)? = null
 ) {
     if (onBack != null) BackHandler(onBack = onBack)
+    val strings = LocalStrings.current
     val readiness = speechController.checkReadiness()
 
     val body: @Composable (PaddingValues) -> Unit = { pad ->
@@ -1033,7 +1182,7 @@ fun LanguageSettingsScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Active Language (English + 1 Regional Pack)", style = MaterialTheme.typography.titleMedium)
+                        Text(strings.activeLanguageHeading, style = MaterialTheme.typography.titleMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             AppLanguage.entries.forEach { lang ->
                                 FilterChip(
@@ -1044,7 +1193,7 @@ fun LanguageSettingsScreen(
                                 )
                             }
                         }
-                        Text("Switching preserves every historic guest name and receipt in its original script.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(strings.languagePreserveHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -1055,7 +1204,7 @@ fun LanguageSettingsScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Preferred Gift Term", style = MaterialTheme.typography.titleMedium)
+                        Text(strings.preferredGiftTermHeading, style = MaterialTheme.typography.titleMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             GiftTerm.entries.forEach { term ->
                                 FilterChip(
@@ -1076,10 +1225,10 @@ fun LanguageSettingsScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Readiness Checks", style = MaterialTheme.typography.titleMedium)
-                        ReadinessRow("UI translation (English & Tamil)", "Bundled offline · Ready", true)
-                        ReadinessRow("On-device speech dictation", readiness.label, readiness == com.example.platform.SpeechReadinessState.READY)
-                        ReadinessRow("58mm Tamil thermal print font", "Noto Sans Tamil bundled · Ready", true)
+                        Text(strings.readinessChecksHeading, style = MaterialTheme.typography.titleMedium)
+                        ReadinessRow(strings.readinessUiTitle, strings.readinessUiStatus, true)
+                        ReadinessRow(strings.readinessSpeechTitle, readiness.label, readiness == com.example.platform.SpeechReadinessState.READY)
+                        ReadinessRow(strings.readinessTamilFontTitle, strings.readinessTamilFontStatus, true)
                     }
                 }
             }
@@ -1090,7 +1239,7 @@ fun LanguageSettingsScreen(
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("Language & Terminology") },
+                    title = { Text(strings.languageSettings) },
                     navigationIcon = {
                         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                     },

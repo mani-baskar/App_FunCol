@@ -216,16 +216,45 @@ class FunColRepositoryRobolectricTest {
         assertEquals(1, lateRes.second.size)
         assertEquals("NEEDS_REVIEW", db.giftDao().getGift("gift-B-51")?.syncStatus)
 
-        // T14: Encrypted backup, wrong passphrase rejection, and non-duplicating restore
+        // T14 & TC-42: Encrypted backup, plain-language wrong passphrase rejection, and non-duplicating restore
         val archiveMgr = EncryptedArchiveManager(repo)
         val backupBytes = archiveMgr.createEncryptedEventBackup(event.eventId, "TrichySecret2026").getOrThrow()
-        assertTrue(archiveMgr.verifyAndPreviewBackup(backupBytes, "WrongPassword").isFailure)
+        val wrongResult = archiveMgr.verifyAndPreviewBackup(backupBytes, "WrongPassword")
+        assertTrue(wrongResult.isFailure)
+        val wrongMsg = wrongResult.exceptionOrNull()?.message.orEmpty()
+        assertTrue("Expected plain-language error, got: $wrongMsg", wrongMsg.contains("Incorrect recovery passphrase"))
+        assertTrue("Should not leak raw AEAD exception: $wrongMsg", !wrongMsg.contains("AEADBadTagException"))
 
         val preview = archiveMgr.verifyAndPreviewBackup(backupBytes, "TrichySecret2026").getOrThrow()
         assertEquals(101, preview.giftCount)
         archiveMgr.applyVerifiedRestore(preview, "Owner").getOrThrow()
         // Restoring into existing DB must NOT double counts!
         assertEquals(101, db.giftDao().getGiftsOnce(event.eventId).size)
+
+        // TC-27: Helper package import reports newly imported count on first import and "already existed" on duplicate re-import
+        val invD = repo.createLocalInvitation(event.eventId, EventRole.COUNTER_JOINER, "D", "192.168.1.2:4000").getOrThrow()
+        val memD = repo.approveJoinRequest(invD.inviteId, "DEV-HELPER-D", "Helper D", "Owner").getOrThrow()
+        val helperDb = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext<Context>(),
+            FunColDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val helperDRepo = FunColRepository(helperDb, DeviceIdentity("DEV-HELPER-D", "sec-d", "33:44"))
+            helperDRepo.persistJoinedEventGrant(event, memD)
+            helperDRepo.recordGift(
+                event.eventId, "sub-d-1", "Helper Guest", false, "Trichy", "", "Morning", "Bride", "", "",
+                listOf(NewGiftLineInput("CASH", 50_100L, "CONFIRMED")), "Helper D", enqueuePrint = false
+            ).getOrThrow()
+            val helperDArchiveMgr = EncryptedArchiveManager(helperDRepo)
+            val pkgBytes = helperDArchiveMgr.exportHelperPendingPackage(event.eventId, "helper2026").getOrThrow()
+
+            val firstImportMsg = archiveMgr.importHelperPendingPackage(pkgBytes, "helper2026").getOrThrow()
+            assertTrue("Expected 1 new entry on first import, got: $firstImportMsg", firstImportMsg.contains("Imported 1 new entries"))
+            val secondImportMsg = archiveMgr.importHelperPendingPackage(pkgBytes, "helper2026").getOrThrow()
+            assertTrue("Expected 0 new entries & already existed on second import, got: $secondImportMsg", secondImportMsg.contains("Imported 0 new entries") && secondImportMsg.contains("1 already existed"))
+        } finally {
+            helperDb.close()
+        }
     }
 
     @Test

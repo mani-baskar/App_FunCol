@@ -95,7 +95,7 @@ fun JoinByIdScreen(
         humanEventId: String,
         verificationCode: String,
         secretToken: String,
-        onJoined: (EventEntity) -> Unit
+        onResult: (Result<EventEntity>) -> Unit
     ) -> Unit,
     onJoinedOpen: (String) -> Unit,
     onBack: () -> Unit
@@ -111,6 +111,7 @@ fun JoinByIdScreen(
     var secretToken by rememberSaveable { mutableStateOf("") }
     var isConnecting by rememberSaveable { mutableStateOf(false) }
     var statusError by rememberSaveable { mutableStateOf<String?>(null) }
+    var statusInfo by rememberSaveable { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         wifiSyncEngine.startScanningLocalWifi()
@@ -290,6 +291,21 @@ fun JoinByIdScreen(
                         .testTag("join_verification_code_input")
                 )
 
+                if (statusInfo != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusInfo!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
                 if (statusError != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -331,10 +347,17 @@ fun JoinByIdScreen(
                             return@Button
                         }
                         isConnecting = true
-                        statusError = "Waiting for Owner to tap Approve on their phone..."
-                        onRequestJoin(host, port, cleanId, verificationCode, secretToken) { ev ->
+                        statusError = null
+                        statusInfo = "Connecting to $host:$port and waiting for Owner to tap Approve..."
+                        onRequestJoin(host, port, cleanId, verificationCode, secretToken) { result ->
                             isConnecting = false
-                            onJoinedOpen(ev.eventId)
+                            statusInfo = null
+                            result.fold(
+                                onSuccess = { ev -> onJoinedOpen(ev.eventId) },
+                                onFailure = { err ->
+                                    statusError = err.message ?: "Could not connect to Owner at $host:$port."
+                                }
+                            )
                         }
                     },
                     modifier = Modifier
@@ -498,6 +521,13 @@ fun TeamSyncScreen(
                                 ) {
                                     Text("Event ID: ${event.humanId}", style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFontFamily))
                                     Text("Wi-Fi Endpoint: ${hostStatus.endpoint}", style = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFontFamily))
+                                    if (hostStatus.alternateIps.isNotEmpty()) {
+                                        Text(
+                                            text = "Alt IP: ${hostStatus.alternateIps.joinToString(", ") { "$it:${hostStatus.port}" }}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
                                     if (activeInvite != null) {
                                         Text(
                                             text = "Verification Code: ${activeInvite.verificationCode}",
