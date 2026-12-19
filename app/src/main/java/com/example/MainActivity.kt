@@ -33,6 +33,7 @@ import com.example.ui.screens.LanguageSettingsScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PaymentActivationScreen
 import com.example.ui.screens.ReciprocalHistoryScreen
+import com.example.ui.screens.RecoveryCodesDialog
 import com.example.ui.screens.RegisterScreen
 import com.example.ui.theme.FunColTheme
 
@@ -89,6 +90,13 @@ fun FunColAppRoot(
     val hideAmounts by viewModel.hideAmounts.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val restorePreview by viewModel.restorePreview.collectAsStateWithLifecycle()
+    val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsStateWithLifecycle()
+    val pendingCloudOpsCount by viewModel.pendingCloudOpsCount.collectAsStateWithLifecycle()
+    val isAuthBusy by viewModel.isAuthBusy.collectAsStateWithLifecycle()
+    val pendingRecoveryCodes by viewModel.pendingRecoveryCodes.collectAsStateWithLifecycle()
+    val cloudPricingBundle by viewModel.cloudPricingBundle.collectAsStateWithLifecycle()
+    val isPricingLoading by viewModel.isPricingLoading.collectAsStateWithLifecycle()
+    val cloudPricingError by viewModel.cloudPricingError.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
@@ -106,18 +114,25 @@ fun FunColAppRoot(
                 .fillMaxSize()
                 .padding(outerPadding)
         ) {
-            // Strict authentication gate: never render protected screens without an active task-bound session (spec §3.4)
+            // Strict authentication gate: never render protected screens without an active session
             val activeSession = session
             if (activeSession == null) {
                 when (destination) {
                     is AppDestination.Register -> RegisterScreen(
-                        onRegister = { uid, name, pass, confirm, profile ->
-                            viewModel.register(uid, name, pass, confirm, profile, taskId)
+                        isBusy = isAuthBusy,
+                        onRegister = { phone, name, email, pass, confirm, profile, onErr ->
+                            viewModel.registerCloudCustomer(phone, name, email, pass, confirm, profile, taskId, onErr)
                         },
                         onBack = { viewModel.navigateTo(AppDestination.Login) }
                     )
                     else -> LoginScreen(
-                        onLogin = { uid, pass -> viewModel.login(uid, pass, taskId) },
+                        isBusy = isAuthBusy,
+                        onLogin = { identifier, pass, onErr ->
+                            viewModel.loginCloudOrDemo(identifier, pass, taskId, onErr)
+                        },
+                        onRecoverPassword = { id, code, newPass, onResult ->
+                            viewModel.resetCloudPassword(id, code, newPass, onResult)
+                        },
                         onGoToRegister = { viewModel.navigateTo(AppDestination.Register) }
                     )
                 }
@@ -127,6 +142,9 @@ fun FunColAppRoot(
                         session = activeSession,
                         events = allEvents,
                         memberships = myMemberships,
+                        cloudSyncStatus = cloudSyncStatus,
+                        pendingCloudOpsCount = pendingCloudOpsCount,
+                        onManualCloudSync = viewModel::triggerManualCloudSync,
                         onSwitchDemoProfile = viewModel::switchDemoProfile,
                         onCreateEvent = viewModel::startCreateEventFlow,
                         onJoinById = { viewModel.navigateTo(AppDestination.JoinById) },
@@ -139,6 +157,13 @@ fun FunColAppRoot(
 
                     is AppDestination.PaymentActivation -> PaymentActivationScreen(
                         profileType = dest.profileType,
+                        isCloudAccount = activeSession.isCloudAccount,
+                        pricingBundle = cloudPricingBundle,
+                        isPricingLoading = isPricingLoading,
+                        pricingError = cloudPricingError,
+                        onRefreshPricing = { promo -> viewModel.loadCloudPricing(dest.profileType, promo) },
+                        onActivateFreeOrPromo = { promo -> viewModel.activateCloudFreeOrPromo(dest.profileType, promo) },
+                        onResumeCloudOrder = viewModel::resumeCloudActivation,
                         onCancel = { viewModel.navigateTo(AppDestination.Home) },
                         onConfirmOk = { viewModel.confirmDemoPaymentOk(dest.profileType) }
                     )
@@ -206,6 +231,13 @@ fun FunColAppRoot(
                         onBack = { viewModel.navigateTo(AppDestination.Home) }
                     )
                 }
+            }
+
+            pendingRecoveryCodes?.let { codes ->
+                RecoveryCodesDialog(
+                    codes = codes,
+                    onDismiss = viewModel::dismissRecoveryCodes
+                )
             }
         }
     }

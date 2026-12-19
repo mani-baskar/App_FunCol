@@ -93,7 +93,8 @@ data class CreateEventRequest(
 
 class FunColRepository(
     val db: FunColDatabase,
-    val deviceIdentity: DeviceIdentity
+    val deviceIdentity: DeviceIdentity,
+    private val onCloudOperationQueued: (() -> Unit)? = null
 ) {
     private val random = SecureRandom()
 
@@ -105,6 +106,7 @@ class FunColRepository(
     }
     val printerProfiles: Flow<List<PrinterProfileEntity>> = db.printAndSyncDao().observePrinterProfiles()
     val reciprocalGifts: Flow<List<ReciprocalGiftEntity>> = db.peopleDao().observeReciprocalGifts()
+    val pendingCloudOpsCount: Flow<Int> = db.printAndSyncDao().observePendingCloudOpsCount()
 
     fun observeEvent(eventId: String): Flow<EventEntity?> = db.eventDao().observeEvent(eventId)
 
@@ -294,6 +296,101 @@ class FunColRepository(
         }
     }
 
+    /**
+     * Persists a newly activated commercial cloud event locally in Room so it works 100% offline
+     * from the moment of creation, and automatically queues future entries for WorkManager cloud sync.
+     */
+    suspend fun createCloudBackedEvent(
+        request: CreateEventRequest,
+        cloudEventId: String,
+        cloudOrderId: String,
+        publicCode: String
+    ): Result<EventEntity> {
+        return runCatching {
+            db.withTransaction {
+                val now = System.currentTimeMillis()
+                val event = EventEntity(
+                    eventId = cloudEventId,
+                    humanId = publicCode.ifBlank { IndianFormatters.generateHumanEventId() },
+                    name = request.name.trim(),
+                    eventType = request.eventType,
+                    eventDate = request.eventDate.trim(),
+                    venue = request.venue.trim(),
+                    hostNames = request.hostNames.trim(),
+                    sidesCsv = request.sidesCsv.ifBlank { "Bride,Groom" },
+                    sessionsCsv = request.sessionsCsv.ifBlank { "Morning,Reception" },
+                    defaultPaymentMode = request.defaultPaymentMode.ifBlank { "CASH" },
+                    clientName = request.clientName.trim(),
+                    budgetPaise = request.budgetPaise.coerceAtLeast(0L),
+                    receiptLanguage = request.receiptLanguage,
+                    photoPath = request.photoPath,
+                    isSample = false,
+                    ownerDeviceId = deviceIdentity.deviceId,
+                    ownerKeyFingerprint = deviceIdentity.keyFingerprint,
+                    createdByProfile = request.profileType.name,
+                    createdAt = now,
+                    cloudEventId = cloudEventId,
+                    cloudOrderId = cloudOrderId,
+                    cloudSyncCursor = 0L,
+                    isCloudBacked = true
+                )
+                db.eventDao().upsertEvent(event)
+                db.membershipDao().upsertMembership(
+                    EventMembershipEntity(
+                        membershipId = UUID.randomUUID().toString(),
+                        eventId = cloudEventId,
+                        deviceId = deviceIdentity.deviceId,
+                        displayName = request.ownerDisplayName,
+                        role = EventRole.OWNER.name,
+                        stationCode = "A",
+                        nextSequence = 1,
+                        openingFloatPaise = 0L,
+                        membershipVersion = 1,
+                        roleGrantSignature = DeviceIdentityProvider.sha256Hex("$cloudEventId:${deviceIdentity.deviceId}:OWNER:1:${deviceIdentity.deviceSecretHex}"),
+                        lastAckAt = now,
+                        createdAt = now
+                    )
+                )
+                if (request.profileType == UserProfileType.MANAGER) {
+                    val contract = PlannerContractEntity(
+                        contractId = UUID.randomUUID().toString(),
+                        eventId = cloudEventId,
+                        clientName = request.clientName.ifBlank { request.hostNames.ifBlank { "Client" } },
+                        agreedFeePaise = request.budgetPaise,
+                        approvedExtrasPaise = 0L,
+                        discountsPaise = 0L
+                    )
+                    db.accountingDao().upsertPlannerContract(contract)
+                    queueCloudAccountingOp(
+                        eventId = cloudEventId,
+                        opType = "PLANNER_CONTRACT_UPSERT",
+                        recordId = contract.contractId,
+                        payload = JSONObject().apply {
+                            put("client_name", contract.clientName)
+                            put("fee_paise", contract.agreedFeePaise)
+                            put("extras_paise", contract.approvedExtrasPaise)
+                            put("discount_paise", contract.discountsPaise)
+                        }
+                    )
+                }
+                seedDefaultTemplatesForEvent(event)
+                db.printAndSyncDao().insertAudit(
+                    AuditEntryEntity(
+                        auditId = UUID.randomUUID().toString(),
+                        eventId = cloudEventId,
+                        actorName = request.ownerDisplayName,
+                        action = "EVENT_CREATED",
+                        summary = "Activated cloud event ${event.name} (${event.humanId})",
+                        createdAt = now
+                    )
+                )
+                event
+            }.also {
+                onCloudOperationQueued?.invoke()
+            }
+        }
+    }
+
     private suspend fun seedDefaultTemplatesForEvent(event: EventEntity) {
         val now = System.currentTimeMillis()
         val couple = event.hostNames.ifBlank { event.name }
@@ -418,7 +515,7 @@ class FunColRepository(
             db.withTransaction {
                 // Idempotent check on submissionId
                 val alreadySaved = db.giftDao().getGiftBySubmissionId(submissionId)
-                if (alreadySaved != null) return@withTransaction alreadySaved
+                if (alreadySaved != null) return@withTransaction alreadySaved to false
 
                 val event = db.eventDao().getEvent(eventId)
                     ?: throw IllegalStateException("Event not found.")
@@ -517,8 +614,9 @@ class FunColRepository(
                 db.giftDao().insertGiftLines(lineEntities)
                 db.membershipDao().updateMembership(member.copy(nextSequence = seq + 1))
 
-                // Record outbound operation for Wi-Fi sync / offline package
+                // Record outbound operation for Wi-Fi sync / cloud sync / offline package
                 val opPayload = serializeGiftPayload(gift, lineEntities)
+                val shouldCloudSync = event.isCloudBacked && !event.isSample
                 db.printAndSyncDao().insertSyncOperationIgnore(
                     SyncOperationEntity(
                         operationUuid = opUuid,
@@ -532,7 +630,8 @@ class FunColRepository(
                         payloadHash = DeviceIdentityProvider.sha256Hex(opPayload),
                         status = if (isOwner) "APPLIED" else "PENDING",
                         sourceDeviceId = deviceIdentity.deviceId,
-                        createdAt = now
+                        createdAt = now,
+                        cloudStatus = if (shouldCloudSync) "PENDING" else "LOCAL_ONLY"
                     )
                 )
 
@@ -550,7 +649,10 @@ class FunColRepository(
                         createdAt = now
                     )
                 )
-                gift
+                gift to shouldCloudSync
+            }.let { (savedGift, shouldCloudSync) ->
+                if (shouldCloudSync) onCloudOperationQueued?.invoke()
+                savedGift
             }
         }
     }
@@ -644,6 +746,7 @@ class FunColRepository(
                 db.membershipDao().updateMembership(member.copy(nextSequence = seq + 1))
 
                 val payload = serializeGiftPayload(replacement, newLineEntities, reversesOriginalId = original.giftId)
+                val shouldCloudSync = event.isCloudBacked && !event.isSample
                 db.printAndSyncDao().insertSyncOperationIgnore(
                     SyncOperationEntity(
                         operationUuid = opUuid,
@@ -657,7 +760,8 @@ class FunColRepository(
                         payloadHash = DeviceIdentityProvider.sha256Hex(payload),
                         status = if (isOwner) "APPLIED" else "PENDING",
                         sourceDeviceId = deviceIdentity.deviceId,
-                        createdAt = now
+                        createdAt = now,
+                        cloudStatus = if (shouldCloudSync) "PENDING" else "LOCAL_ONLY"
                     )
                 )
                 if (enqueueReprint) {
@@ -673,7 +777,10 @@ class FunColRepository(
                         createdAt = now
                     )
                 )
-                replacement
+                replacement to shouldCloudSync
+            }.let { (savedReplacement, shouldCloudSync) ->
+                if (shouldCloudSync) onCloudOperationQueued?.invoke()
+                savedReplacement
             }
         }
     }
@@ -792,11 +899,56 @@ class FunColRepository(
 
     // --- Expenses, Handovers, Cash Counts ---
 
+    private suspend fun queueCloudAccountingOp(
+        eventId: String,
+        opType: String,
+        recordId: String,
+        payload: JSONObject
+    ) {
+        val event = db.eventDao().getEvent(eventId) ?: return
+        if (!event.isCloudBacked || event.isSample) return
+        val payloadStr = payload.toString()
+        val now = System.currentTimeMillis()
+        db.printAndSyncDao().insertSyncOperationIgnore(
+            SyncOperationEntity(
+                operationUuid = UUID.randomUUID().toString(),
+                eventId = eventId,
+                membershipVersion = 1,
+                stationCode = "A",
+                stationSequence = 0,
+                recordId = recordId,
+                opType = opType,
+                payloadJson = payloadStr,
+                payloadHash = DeviceIdentityProvider.sha256Hex(payloadStr),
+                status = "APPLIED",
+                sourceDeviceId = deviceIdentity.deviceId,
+                createdAt = now,
+                cloudStatus = "PENDING"
+            )
+        )
+        onCloudOperationQueued?.invoke()
+    }
+
     suspend fun saveExpense(eventId: String, expense: ExpenseEntity, actorName: String): Result<Unit> {
         return runCatching {
             val membership = db.membershipDao().getMembership(eventId, deviceIdentity.deviceId)
             PermissionGuard.requireCanManageAccounts(membership)
             db.accountingDao().upsertExpense(expense)
+            queueCloudAccountingOp(
+                eventId = eventId,
+                opType = "EXPENSE_UPSERT",
+                recordId = expense.expenseId,
+                payload = JSONObject().apply {
+                    put("expense_id", expense.expenseId)
+                    put("category", expense.category)
+                    put("title", expense.title)
+                    put("booked_paise", expense.bookedPaise)
+                    put("paid_paise", expense.paidPaise)
+                    if (expense.vendorName.isNotBlank()) put("vendor_name", expense.vendorName)
+                    if (expense.vendorPhone.isNotBlank()) put("vendor_phone", expense.vendorPhone)
+                    if (expense.notes.isNotBlank()) put("notes", expense.notes)
+                }
+            )
             db.printAndSyncDao().insertAudit(
                 AuditEntryEntity(
                     auditId = UUID.randomUUID().toString(),
@@ -815,6 +967,23 @@ class FunColRepository(
             val membership = db.membershipDao().getMembership(eventId, deviceIdentity.deviceId)
             PermissionGuard.requireOwner(membership, "record cash handover")
             db.accountingDao().insertHandover(handover)
+            val apiKind = when (handover.direction) {
+                "AUTHORISED_PAYOUT" -> "PAYOUT"
+                "CASH_REFUND" -> "REFUND"
+                else -> "HANDOVER"
+            }
+            queueCloudAccountingOp(
+                eventId = eventId,
+                opType = "CASH_MOVEMENT",
+                recordId = handover.handoverId,
+                payload = JSONObject().apply {
+                    put("movement_id", handover.handoverId)
+                    put("station", handover.stationCode.ifBlank { "A" })
+                    put("kind", apiKind)
+                    put("amount_paise", handover.amountPaise)
+                    if (handover.note.isNotBlank()) put("notes", handover.note)
+                }
+            )
             db.printAndSyncDao().insertAudit(
                 AuditEntryEntity(
                     auditId = UUID.randomUUID().toString(),
@@ -833,6 +1002,30 @@ class FunColRepository(
             val membership = db.membershipDao().getMembership(eventId, deviceIdentity.deviceId)
             PermissionGuard.requireOwner(membership, "record denomination count")
             db.accountingDao().insertCashCount(cashCount)
+            queueCloudAccountingOp(
+                eventId = eventId,
+                opType = "CASH_COUNT",
+                recordId = cashCount.countId,
+                payload = JSONObject().apply {
+                    put("count_id", cashCount.countId)
+                    put("station", cashCount.stationCode.ifBlank { "A" })
+                    put("counted_paise", cashCount.totalCountedPaise)
+                    put("expected_paise", cashCount.expectedPaise)
+                    put(
+                        "denominations",
+                        JSONObject().apply {
+                            put("500", cashCount.d500)
+                            put("200", cashCount.d200)
+                            put("100", cashCount.d100)
+                            put("50", cashCount.d50)
+                            put("20", cashCount.d20)
+                            put("10", cashCount.d10)
+                            put("coins_paise", cashCount.coinsPaise)
+                        }
+                    )
+                    if (cashCount.reason.isNotBlank()) put("notes", cashCount.reason)
+                }
+            )
             db.printAndSyncDao().insertAudit(
                 AuditEntryEntity(
                     auditId = UUID.randomUUID().toString(),
@@ -853,6 +1046,19 @@ class FunColRepository(
             val membership = db.membershipDao().getMembership(eventId, deviceIdentity.deviceId)
             PermissionGuard.requireCanManageAccounts(membership)
             db.accountingDao().upsertPlannerContract(contract)
+            queueCloudAccountingOp(
+                eventId = eventId,
+                opType = "PLANNER_CONTRACT_UPSERT",
+                recordId = contract.contractId,
+                payload = JSONObject().apply {
+                    put("client_name", contract.clientName)
+                    put("fee_paise", contract.agreedFeePaise)
+                    put("extras_paise", contract.approvedExtrasPaise)
+                    put("discount_paise", contract.discountsPaise)
+                    if (contract.clientPhone.isNotBlank()) put("client_phone", contract.clientPhone)
+                    if (contract.notes.isNotBlank()) put("notes", contract.notes)
+                }
+            )
         }
     }
 
@@ -861,6 +1067,20 @@ class FunColRepository(
             val membership = db.membershipDao().getMembership(eventId, deviceIdentity.deviceId)
             PermissionGuard.requireCanManageAccounts(membership)
             db.accountingDao().upsertVendorBill(bill)
+            queueCloudAccountingOp(
+                eventId = eventId,
+                opType = "VENDOR_BILL_UPSERT",
+                recordId = bill.billId,
+                payload = JSONObject().apply {
+                    put("bill_id", bill.billId)
+                    put("vendor_id", "vnd_${bill.billId.take(12)}")
+                    put("vendor_name", bill.vendorName)
+                    put("approved_paise", bill.approvedBillPaise)
+                    put("category", bill.category)
+                    put("title", bill.vendorName)
+                    if (bill.note.isNotBlank()) put("notes", bill.note)
+                }
+            )
         }
     }
 
@@ -869,6 +1089,24 @@ class FunColRepository(
             val membership = db.membershipDao().getMembership(eventId, deviceIdentity.deviceId)
             PermissionGuard.requireCanManageAccounts(membership)
             db.accountingDao().upsertPlannerPayment(payment)
+            val apiKind = if (payment.direction == "CLIENT_RECEIPT") "CLIENT" else "VENDOR"
+            if (apiKind == "CLIENT" || !payment.vendorBillId.isNullOrBlank()) {
+                queueCloudAccountingOp(
+                    eventId = eventId,
+                    opType = "PLANNER_PAYMENT_UPSERT",
+                    recordId = payment.paymentId,
+                    payload = JSONObject().apply {
+                        put("payment_id", payment.paymentId)
+                        put("kind", apiKind)
+                        if (apiKind == "VENDOR") put("bill_id", payment.vendorBillId)
+                        put("amount_paise", payment.amountPaise)
+                        put("payment_status", payment.status)
+                        put("payment_mode", payment.mode)
+                        if (payment.settlementRef.isNotBlank()) put("reference_code", payment.settlementRef)
+                        if (payment.note.isNotBlank()) put("notes", payment.note)
+                    }
+                )
+            }
         }
     }
 
@@ -877,6 +1115,17 @@ class FunColRepository(
             val membership = db.membershipDao().getMembership(eventId, deviceIdentity.deviceId)
             PermissionGuard.requireCanManageAccounts(membership)
             db.accountingDao().upsertPlannerTask(task)
+            queueCloudAccountingOp(
+                eventId = eventId,
+                opType = "PLANNER_TASK_UPSERT",
+                recordId = task.taskId,
+                payload = JSONObject().apply {
+                    put("task_id", task.taskId)
+                    put("title", task.title)
+                    if (task.assignee.isNotBlank()) put("assignee_name", task.assignee)
+                    put("status", if (task.isDone) "DONE" else "OPEN")
+                }
+            )
         }
     }
 
@@ -1305,6 +1554,7 @@ class FunColRepository(
             put("receiptNumber", gift.receiptNumber)
             put("sessionName", gift.sessionName)
             put("side", gift.side)
+            put("personId", gift.personId ?: "")
             put("guestName", gift.guestName)
             put("town", gift.town)
             put("phone", gift.phone)

@@ -24,6 +24,9 @@ interface EventDao {
     @Query("SELECT * FROM events")
     suspend fun getAllEventsOnce(): List<EventEntity>
 
+    @Query("SELECT * FROM events WHERE isCloudBacked = 1 AND isSample = 0")
+    suspend fun getCloudBackedEventsOnce(): List<EventEntity>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertEvent(event: EventEntity)
 
@@ -251,6 +254,15 @@ interface PrintAndSyncDao {
 
     @Query("SELECT * FROM sync_operations WHERE eventId = :eventId AND status = :status ORDER BY createdAt ASC")
     suspend fun getSyncOperationsByStatus(eventId: String, status: String): List<SyncOperationEntity>
+
+    @Query("SELECT * FROM sync_operations WHERE eventId = :eventId AND cloudStatus = 'PENDING' ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getPendingCloudOperations(eventId: String, limit: Int = 100): List<SyncOperationEntity>
+
+    @Query("SELECT COUNT(*) FROM sync_operations WHERE cloudStatus = 'PENDING'")
+    fun observePendingCloudOpsCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM sync_operations WHERE eventId = :eventId AND cloudStatus = 'PENDING'")
+    suspend fun countPendingCloudOperations(eventId: String): Int
 
     @Query("SELECT * FROM sync_operations WHERE operationUuid = :opUuid LIMIT 1")
     suspend fun getSyncOperation(opUuid: String): SyncOperationEntity?

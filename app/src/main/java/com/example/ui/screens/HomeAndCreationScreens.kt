@@ -35,19 +35,25 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.WorkOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -74,6 +80,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.cloud.CloudPricingBundle
+import com.example.cloud.CloudSyncStatus
+import com.example.cloud.EventOrderDto
 import com.example.core.format.IndianFormatters
 import com.example.core.i18n.LocalStrings
 import com.example.data.CreateEventRequest
@@ -98,6 +107,9 @@ fun HomeScreen(
     session: ActiveSession,
     events: List<EventEntity>,
     memberships: List<EventMembershipEntity>,
+    cloudSyncStatus: CloudSyncStatus = CloudSyncStatus(),
+    pendingCloudOpsCount: Int = 0,
+    onManualCloudSync: () -> Unit = {},
     onSwitchDemoProfile: (UserProfileType) -> Unit,
     onCreateEvent: () -> Unit,
     onJoinById: () -> Unit,
@@ -173,7 +185,15 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {
-                    DemoWorkspaceStrip()
+                    if (session.isCloudAccount) {
+                        CloudSyncBanner(
+                            status = cloudSyncStatus,
+                            pendingCount = pendingCloudOpsCount,
+                            onSyncNow = onManualCloudSync
+                        )
+                    } else {
+                        DemoWorkspaceStrip()
+                    }
                 }
 
                 // Demo Admin can toggle between Family and Planner sample profile view
@@ -413,30 +433,207 @@ private fun EventSummaryCard(
     }
 }
 
+@Composable
+private fun CloudSyncBanner(
+    status: CloudSyncStatus,
+    pendingCount: Int,
+    onSyncNow: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_cloud_sync_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = when {
+                        status.isSyncing -> Icons.Default.CloudSync
+                        status.lastError != null -> Icons.Default.CloudOff
+                        else -> Icons.Default.CloudDone
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Column {
+                    Text(
+                        text = if (pendingCount > 0) {
+                            "Cloud Sync · $pendingCount pending offline"
+                        } else {
+                            "Cloud Sync · ${status.lastSummary}"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = "Auto-sync runs in background when online. Existing events always work offline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                    )
+                }
+            }
+            TextButton(
+                onClick = onSyncNow,
+                enabled = !status.isSyncing,
+                modifier = Modifier.testTag("home_sync_now_btn")
+            ) {
+                if (status.isSyncing) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Sync")
+                }
+            }
+        }
+    }
+}
+
 /**
- * Exact Section 3 Demo Payment Screen:
- * Shows selected profile, "One event", "Demo only · no money will be collected", and a bottom OK button.
- * Back cancels. No gateway, card fields, payment animation, or dummy payment-success claim.
+ * Event Activation screen:
+ * - For isolated offline Demo Admin: preserves exact Section 3 Demo Payment Screen with bottom OK.
+ * - For Commercial Cloud Accounts: loads live configurable pricing, promo code support,
+ *   resumable Admin manual/complimentary activations, and clearly reflects when Razorpay is disabled.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PaymentActivationScreen(
     profileType: UserProfileType,
+    isCloudAccount: Boolean = false,
+    pricingBundle: CloudPricingBundle? = null,
+    isPricingLoading: Boolean = false,
+    pricingError: String? = null,
+    onRefreshPricing: (promoCode: String?) -> Unit = {},
+    onActivateFreeOrPromo: (promoCode: String?) -> Unit = {},
+    onResumeCloudOrder: (EventOrderDto) -> Unit = {},
     onCancel: () -> Unit,
     onConfirmOk: () -> Unit
 ) {
     BackHandler(onBack = onCancel)
     val strings = LocalStrings.current
-    val feeNote = if (profileType == UserProfileType.FAMILY) {
-        "Family profile · One-time creation fee (unset in pilot)"
-    } else {
-        "Event manager profile · One-time creation fee (unset in pilot)"
+    var promoInput by rememberSaveable { mutableStateOf("") }
+
+    if (!isCloudAccount) {
+        val feeNote = if (profileType == UserProfileType.FAMILY) {
+            "Family profile · One-time creation fee (unset in pilot)"
+        } else {
+            "Event manager profile · One-time creation fee (unset in pilot)"
+        }
+
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text(strings.paymentTitle) },
+                    navigationIcon = {
+                        IconButton(onClick = onCancel, modifier = Modifier.testTag("payment_back_btn")) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Cancel")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                )
+            },
+            bottomBar = {
+                Surface(
+                    tonalElevation = 2.dp,
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Button(
+                            onClick = onConfirmOk,
+                            modifier = Modifier
+                                .widthIn(max = 520.dp)
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .testTag("payment_ok_button")
+                        ) {
+                            Text(strings.okContinue, style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(20.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier.widthIn(max = 520.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            StatusPill(text = profileType.label, tone = StatusTone.PRIMARY)
+                            Text(
+                                text = strings.oneEventLabel,
+                                style = MaterialTheme.typography.headlineMedium
+                            )
+                            Text(
+                                text = feeNote,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = strings.demoNoMoney,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                            Text(
+                                text = "No recurring subscription or extra fee for adding gifts, pairing helper counters, printing slips, backing up, or reopening this event.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
     }
+
+    // Commercial Cloud Account Activation Flow
+    val quote = pricingBundle?.quote
+    val resumable = pricingBundle?.resumableActivations.orEmpty()
+    val payablePaise = quote?.payablePaise ?: -1L
+    val canActivateFree = quote != null && (quote.freeActivationAvailable || payablePaise == 0L)
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(strings.paymentTitle) },
+                title = { Text("Activate One Event") },
                 navigationIcon = {
                     IconButton(onClick = onCancel, modifier = Modifier.testTag("payment_back_btn")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Cancel")
@@ -444,43 +641,92 @@ fun PaymentActivationScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
-        },
-        bottomBar = {
-            Surface(
-                tonalElevation = 2.dp,
-                color = MaterialTheme.colorScheme.surface
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Button(
-                        onClick = onConfirmOk,
-                        modifier = Modifier
-                            .widthIn(max = 520.dp)
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("payment_ok_button")
-                    ) {
-                        Text(strings.okContinue, style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-            }
         }
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(20.dp),
+                .imePadding(),
             contentAlignment = Alignment.TopCenter
         ) {
             Column(
-                modifier = Modifier.widthIn(max = 520.dp),
+                modifier = Modifier
+                    .widthIn(max = 540.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (isPricingLoading) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text("Checking live pricing & ready activations...", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+
+                if (pricingError != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = pricingError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            TextButton(onClick = { onRefreshPricing(promoInput.ifBlank { null }) }) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+
+                // Ready / Manual / Complimentary Activations waiting to be used
+                if (resumable.isNotEmpty()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Ready Event Activations (${resumable.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "One verified activation opens one new event. Tap below to create your event now.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            resumable.forEach { order ->
+                                val actType = order.activation?.activationType ?: order.provider
+                                Button(
+                                    onClick = { onResumeCloudOrder(order) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("resume_activation_${order.orderId}")
+                                ) {
+                                    Text("Use $actType activation (${order.profile})")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Live Pricing Card
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -491,29 +737,97 @@ fun PaymentActivationScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         StatusPill(text = profileType.label, tone = StatusTone.PRIMARY)
-                        Text(
-                            text = strings.oneEventLabel,
-                            style = MaterialTheme.typography.headlineMedium
-                        )
-                        Text(
-                            text = feeNote,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        Text(text = strings.oneEventLabel, style = MaterialTheme.typography.headlineSmall)
+
+                        if (quote != null) {
+                            val amountLabel = when {
+                                payablePaise == 0L -> "₹0 (Free Activation)"
+                                payablePaise > 0L -> IndianFormatters.formatRupees(payablePaise)
+                                else -> "Contact FunCol admin for activation"
+                            }
                             Text(
-                                text = strings.demoNoMoney,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(14.dp)
+                                text = amountLabel,
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
                             )
+                            if (!quote.promoLabel.isNullOrBlank()) {
+                                StatusPill(text = quote.promoLabel, tone = StatusTone.SUCCESS)
+                            }
+                            if (quote.discountPaise > 0L) {
+                                Text(
+                                    text = "Discount applied: -${IndianFormatters.formatRupees(quote.discountPaise)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
                         }
+
+                        // Promo code input
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = promoInput,
+                                onValueChange = { promoInput = it },
+                                label = { Text("Promo code (optional)") },
+                                leadingIcon = { Icon(Icons.Default.LocalOffer, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("promo_code_input")
+                            )
+                            OutlinedButton(
+                                onClick = { onRefreshPricing(promoInput.trim().ifBlank { null }) },
+                                enabled = !isPricingLoading,
+                                modifier = Modifier
+                                    .height(54.dp)
+                                    .testTag("apply_promo_btn")
+                            ) {
+                                Text("Apply")
+                            }
+                        }
+
+                        if (canActivateFree) {
+                            Button(
+                                onClick = { onActivateFreeOrPromo(promoInput.trim().ifBlank { null }) },
+                                enabled = !isPricingLoading,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("activate_free_event_btn")
+                            ) {
+                                Text("Activate Event Free & Continue")
+                            }
+                        } else if (quote != null && !quote.razorpayEnabled) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Online Razorpay checkout is currently disabled. Apply a promotional code above, or contact FunCol support for instant manual / offline activation (then tap Refresh below).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onRefreshPricing(promoInput.trim().ifBlank { null }) },
+                                enabled = !isPricingLoading,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("refresh_activations_btn")
+                            ) {
+                                Text("Check for Manual Activation")
+                            }
+                        }
+
                         Text(
-                            text = "No recurring subscription or extra fee for adding gifts, pairing helper counters, printing slips, backing up, or reopening this event.",
+                            text = "One-time fee per event. No monthly subscription. Joining an existing event, pairing counter helpers, printing, backup, and reopening are always free.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

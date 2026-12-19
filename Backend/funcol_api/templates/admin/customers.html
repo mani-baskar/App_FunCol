@@ -1,0 +1,49 @@
+{% extends "admin/base.html" %}
+{% block title %}Customers — FunCol Admin{% endblock %}
+{% block content %}
+<h1>Customers</h1>
+<div class="card">
+  <form method="get" action="{{ url_for('admin.customers_list') }}" style="display:flex;gap:10px;flex-wrap:wrap;">
+    <input name="q" value="{{ query }}" placeholder="Search by mobile, display name, email, or customer ID" style="flex:1;min-width:220px;">
+    <button type="submit" class="btn">Search</button>
+    {% if query %}<a class="btn btn-secondary" href="{{ url_for('admin.customers_list') }}">Clear</a>{% endif %}
+  </form>
+</div>
+
+<div class="card table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Mobile</th>
+        <th>Email</th>
+        <th>Profile</th>
+        <th>Status</th>
+        <th>Registered</th>
+        <th>Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in customers %}
+      <tr>
+        <td><strong>{{ c.display_name }}</strong><div class="muted">{{ c.customer_id }}</div></td>
+        <td>{{ c.phone_e164 or c.auth_subject }}</td>
+        <td>{{ c.email or '—' }}</td>
+        <td><span class="badge badge-info">{{ c.profile }}</span></td>
+        <td>
+          {% if c.status == 'ACTIVE' %}
+            <span class="badge badge-ok">ACTIVE</span>
+          {% else %}
+            <span class="badge badge-danger">SUSPENDED</span>
+          {% endif %}
+        </td>
+        <td>{{ c.registered_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        <td><a class="btn btn-sm" href="{{ url_for('admin.customer_detail', customer_id=c.customer_id) }}">Manage</a></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">No customers found.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -28,7 +28,9 @@ data class ActiveSession(
     val profileType: UserProfileType,
     val isDemoAdmin: Boolean,
     val taskId: Int,
-    val startedAt: Long = System.currentTimeMillis()
+    val startedAt: Long = System.currentTimeMillis(),
+    val isCloudAccount: Boolean = false,
+    val phoneE164: String? = null
 )
 
 data class TemporaryAccount(
@@ -133,6 +135,26 @@ class SessionManager {
         return Result.success(active)
     }
 
+    fun activateCloudSession(
+        customerId: String,
+        displayName: String,
+        phoneE164: String,
+        profileType: UserProfileType,
+        currentTaskId: Int
+    ): ActiveSession {
+        val active = ActiveSession(
+            userId = customerId,
+            displayName = displayName,
+            profileType = profileType,
+            isDemoAdmin = false,
+            taskId = currentTaskId,
+            isCloudAccount = true,
+            phoneE164 = phoneE164
+        )
+        _session.value = active
+        return active
+    }
+
     fun switchDemoProfile(profileType: UserProfileType) {
         val current = _session.value ?: return
         if (current.isDemoAdmin) {
@@ -142,13 +164,18 @@ class SessionManager {
 
     /**
      * Validate task binding on Activity creation / restart.
-     * If a fresh task was launched (e.g., after swiping from Recents), clear the session so Login is required.
+     * - Demo / temporary sessions are cleared if a fresh task was launched.
+     * - Commercial cloud sessions update their taskId so offline activated events stay accessible.
      */
     fun validateTaskBinding(currentTaskId: Int) {
         val current = _session.value ?: return
         if (current.taskId != currentTaskId) {
-            _session.value = null
-            tempAccounts.clear()
+            if (current.isCloudAccount) {
+                _session.value = current.copy(taskId = currentTaskId)
+            } else {
+                _session.value = null
+                tempAccounts.clear()
+            }
         }
     }
 

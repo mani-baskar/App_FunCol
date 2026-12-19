@@ -38,7 +38,11 @@ data class EventEntity(
     val createdAt: Long,
     val lastTransferAt: Long = 0L,
     val lastBackupAt: Long = 0L,
-    val lastOwnerAckAt: Long = 0L
+    val lastOwnerAckAt: Long = 0L,
+    val cloudEventId: String? = null,
+    val cloudOrderId: String? = null,
+    val cloudSyncCursor: Long = 0L,
+    val isCloudBacked: Boolean = false
 )
 
 @Entity(
@@ -523,7 +527,10 @@ data class SyncOperationEntity(
     val payloadHash: String,
     val status: String, // PENDING, ACKNOWLEDGED, QUARANTINED, APPLIED
     val sourceDeviceId: String,
-    val createdAt: Long
+    val createdAt: Long,
+    val cloudStatus: String = "LOCAL_ONLY", // LOCAL_ONLY, PENDING, SYNCED, CONFLICT, QUARANTINED
+    val cloudSeq: Long = 0L,
+    val retryCount: Int = 0
 )
 
 @Entity(

@@ -1,0 +1,38 @@
+{% extends "admin/base.html" %}
+{% block title %}Events — FunCol Admin{% endblock %}
+{% block content %}
+<h1>Events (Metadata Only)</h1>
+<p class="muted">Customer privacy boundary enforced: gift records, guest names/phones, expenses, and cash ledgers are never loaded or displayed in the Admin Panel.</p>
+<div class="card table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Public Code</th>
+        <th>Title</th>
+        <th>Customer</th>
+        <th>Profile</th>
+        <th>Event Date</th>
+        <th>State</th>
+        <th>Activation Type</th>
+        <th>Report Ver</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ev, cust, act in rows %}
+      <tr>
+        <td><code>{{ ev.public_code }}</code></td>
+        <td>{{ ev.title }}</td>
+        <td><a href="{{ url_for('admin.customer_detail', customer_id=cust.customer_id) }}">{{ cust.display_name }}</a></td>
+        <td><span class="badge badge-info">{{ ev.profile }}</span></td>
+        <td>{{ ev.event_date }}</td>
+        <td><span class="badge">{{ ev.state }}</span></td>
+        <td>{{ act.activation_type if act else '—' }}</td>
+        <td>v{{ ev.report_version }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" class="muted">No events created yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,22 @@
+{% extends "admin/base.html" %}
+{% block title %}First-Time Admin Setup — FunCol{% endblock %}
+{% block content %}
+<div class="card" style="max-width:460px;margin:40px auto;">
+  <h2>First-Time Admin Setup</h2>
+  <p class="muted">Create the primary administrator account for FunCol. This setup page locks permanently once completed.</p>
+  <form method="post" action="{{ url_for('admin.setup_admin') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label for="username">Admin Username</label>
+    <input id="username" name="username" required minlength="3" maxlength="80" autocomplete="username">
+    <label for="display_name">Display Name</label>
+    <input id="display_name" name="display_name" required maxlength="160" value="FunCol Owner">
+    <label for="password">Password (min 8 chars)</label>
+    <input id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
+    <label for="confirm_password">Confirm Password</label>
+    <input id="confirm_password" name="confirm_password" type="password" required minlength="8" autocomplete="new-password">
+    <div style="margin-top:16px;">
+      <button type="submit" class="btn" style="width:100%;">Create Admin Account</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

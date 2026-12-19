@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -29,7 +31,7 @@ import androidx.room.RoomDatabase
         AuditEntryEntity::class,
         AppSettingsEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class FunColDatabase : RoomDatabase() {
@@ -41,6 +43,23 @@ abstract class FunColDatabase : RoomDatabase() {
     abstract fun printAndSyncDao(): PrintAndSyncDao
 
     companion object {
+        /**
+         * Non-destructive migration preserving 100% of existing local Room data
+         * when upgrading from offline demo v1 to commercial cloud-ready v2.
+         */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE events ADD COLUMN cloudEventId TEXT")
+                db.execSQL("ALTER TABLE events ADD COLUMN cloudOrderId TEXT")
+                db.execSQL("ALTER TABLE events ADD COLUMN cloudSyncCursor INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE events ADD COLUMN isCloudBacked INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE sync_operations ADD COLUMN cloudStatus TEXT NOT NULL DEFAULT 'LOCAL_ONLY'")
+                db.execSQL("ALTER TABLE sync_operations ADD COLUMN cloudSeq INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sync_operations ADD COLUMN retryCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: FunColDatabase? = null
 
@@ -51,7 +70,8 @@ abstract class FunColDatabase : RoomDatabase() {
                     FunColDatabase::class.java,
                     "funcol_ledger.db"
                 )
-                    // Destructive migration explicitly disabled per spec section 9.
+                    .addMigrations(MIGRATION_1_2)
+                    // Destructive migration remains strictly disabled to never lose financial entries.
                     .build()
                     .also { INSTANCE = it }
             }

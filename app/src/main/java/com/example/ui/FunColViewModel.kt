@@ -4,6 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.FunColContainer
+import com.example.cloud.CloudPricingBundle
+import com.example.cloud.CloudProfileMapper
+import com.example.cloud.CloudSyncRunResult
+import com.example.cloud.CloudSyncScheduler
+import com.example.cloud.CloudSyncStatus
+import com.example.cloud.EventOrderDto
 import com.example.data.CreateEventRequest
 import com.example.data.DuplicateGiftWarning
 import com.example.data.GiftWithLines
@@ -111,6 +117,7 @@ data class ActiveEventState(
 class FunColViewModel(val container: FunColContainer) : ViewModel() {
     val repository = container.repository
     val sessionManager = container.sessionManager
+    val cloudSyncEngine = container.cloudSyncEngine
     val wifiSyncEngine = container.wifiSyncEngine
     val archiveManager = container.archiveManager
     val reportExporter = container.reportExporter
@@ -118,6 +125,25 @@ class FunColViewModel(val container: FunColContainer) : ViewModel() {
     val speechController = container.speechController
 
     val session: StateFlow<ActiveSession?> = sessionManager.session
+    val cloudSyncStatus: StateFlow<CloudSyncStatus> = cloudSyncEngine.syncStatus
+
+    val pendingCloudOpsCount: StateFlow<Int> = repository.pendingCloudOpsCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    private val _isAuthBusy = MutableStateFlow(false)
+    val isAuthBusy: StateFlow<Boolean> = _isAuthBusy.asStateFlow()
+
+    private val _pendingRecoveryCodes = MutableStateFlow<List<String>?>(null)
+    val pendingRecoveryCodes: StateFlow<List<String>?> = _pendingRecoveryCodes.asStateFlow()
+
+    private val _cloudPricingBundle = MutableStateFlow<CloudPricingBundle?>(null)
+    val cloudPricingBundle: StateFlow<CloudPricingBundle?> = _cloudPricingBundle.asStateFlow()
+
+    private val _cloudPricingError = MutableStateFlow<String?>(null)
+    val cloudPricingError: StateFlow<String?> = _cloudPricingError.asStateFlow()
+
+    private val _isPricingLoading = MutableStateFlow(false)
+    val isPricingLoading: StateFlow<Boolean> = _isPricingLoading.asStateFlow()
 
     private val _destination = MutableStateFlow<AppDestination>(AppDestination.Login)
     val destination: StateFlow<AppDestination> = _destination.asStateFlow()
@@ -265,6 +291,23 @@ class FunColViewModel(val container: FunColContainer) : ViewModel() {
 
     fun validateTaskOnResume(taskId: Int) {
         sessionManager.validateTaskBinding(taskId)
+        if (sessionManager.session.value == null) {
+            val savedCloud = cloudSyncEngine.savedCredentials()
+            if (savedCloud != null) {
+                sessionManager.activateCloudSession(
+                    customerId = savedCloud.customerId,
+                    displayName = savedCloud.displayName,
+                    phoneE164 = savedCloud.phoneE164,
+                    profileType = savedCloud.profileType,
+                    currentTaskId = taskId
+                )
+                if (_destination.value is AppDestination.Login || _destination.value is AppDestination.Register) {
+                    _destination.value = AppDestination.Home
+                }
+                CloudSyncScheduler.enqueueImmediateSync(container.app)
+                return
+            }
+        }
         if (sessionManager.session.value == null &&
             _destination.value !is AppDestination.Login &&
             _destination.value !is AppDestination.Register
@@ -284,6 +327,51 @@ class FunColViewModel(val container: FunColContainer) : ViewModel() {
         return result
     }
 
+    fun loginCloudOrDemo(
+        identifier: String,
+        password: String,
+        taskId: Int,
+        onError: (String) -> Unit
+    ) {
+        val cleanId = identifier.trim()
+        if (cleanId.isEmpty() || password.isEmpty()) {
+            onError("Enter your mobile number (or admin) and password.")
+            return
+        }
+        // Strictly isolated offline demo mode: zero network calls, zero cloud token mutations.
+        if (cleanId == "admin" && password == "admin") {
+            sessionManager.login("admin", "admin", taskId).fold(
+                onSuccess = { _destination.value = AppDestination.Home },
+                onFailure = { onError(it.message ?: "Demo login failed.") }
+            )
+            return
+        }
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            val result = cloudSyncEngine.loginCustomer(cleanId, password)
+            _isAuthBusy.value = false
+            result.fold(
+                onSuccess = { creds ->
+                    sessionManager.activateCloudSession(
+                        customerId = creds.customerId,
+                        displayName = creds.displayName,
+                        phoneE164 = creds.phoneE164,
+                        profileType = creds.profileType,
+                        currentTaskId = taskId
+                    )
+                    _destination.value = AppDestination.Home
+                    viewModelScope.launch {
+                        cloudSyncEngine.pullCustomerEventCatalog()
+                        CloudSyncScheduler.enqueueImmediateSync(container.app)
+                    }
+                },
+                onFailure = { err ->
+                    onError(err.message ?: "Login failed.")
+                }
+            )
+        }
+    }
+
     fun register(
         userId: String,
         displayName: String,
@@ -301,17 +389,122 @@ class FunColViewModel(val container: FunColContainer) : ViewModel() {
         return result
     }
 
+    fun registerCloudCustomer(
+        phone: String,
+        displayName: String,
+        email: String,
+        password: String,
+        confirmPassword: String,
+        profileType: UserProfileType,
+        taskId: Int,
+        onError: (String) -> Unit
+    ) {
+        val cleanPhone = phone.trim()
+        val cleanName = displayName.trim()
+        if (cleanPhone.length < 10) {
+            onError("Enter a valid 10-digit mobile number.")
+            return
+        }
+        if (cleanName.isEmpty()) {
+            onError("Display name is required.")
+            return
+        }
+        if (password.length < 8) {
+            onError("Password must be at least 8 characters.")
+            return
+        }
+        if (password != confirmPassword) {
+            onError("Passwords do not match.")
+            return
+        }
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            val result = cloudSyncEngine.registerCustomer(
+                phone = cleanPhone,
+                displayName = cleanName,
+                password = password,
+                profile = profileType,
+                email = email.trim().ifBlank { null }
+            )
+            _isAuthBusy.value = false
+            result.fold(
+                onSuccess = { outcome ->
+                    val creds = outcome.credentials
+                    sessionManager.activateCloudSession(
+                        customerId = creds.customerId,
+                        displayName = creds.displayName,
+                        phoneE164 = creds.phoneE164,
+                        profileType = creds.profileType,
+                        currentTaskId = taskId
+                    )
+                    if (outcome.recoveryCodes.isNotEmpty()) {
+                        _pendingRecoveryCodes.value = outcome.recoveryCodes
+                    }
+                    _destination.value = AppDestination.Home
+                    CloudSyncScheduler.ensurePeriodicSync(container.app)
+                },
+                onFailure = { err ->
+                    onError(err.message ?: "Registration failed.")
+                }
+            )
+        }
+    }
+
+    fun dismissRecoveryCodes() {
+        _pendingRecoveryCodes.value = null
+    }
+
+    fun resetCloudPassword(
+        identifier: String,
+        recoveryCode: String,
+        newPassword: String,
+        onResult: (Result<String>) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            val res = cloudSyncEngine.resetPasswordWithRecovery(identifier, recoveryCode, newPassword)
+            _isAuthBusy.value = false
+            onResult(res)
+        }
+    }
+
     fun signOut() {
+        val wasCloud = session.value?.isCloudAccount == true
         wifiSyncEngine.stopOwnerHost()
         wifiSyncEngine.stopScanningLocalWifi()
         speechController.stop()
         sessionManager.signOut()
         _activeEventId.value = null
+        _cloudPricingBundle.value = null
+        _cloudPricingError.value = null
         _destination.value = AppDestination.Login
+        if (wasCloud) {
+            viewModelScope.launch {
+                cloudSyncEngine.signOutCloud()
+            }
+        }
     }
 
     fun switchDemoProfile(profileType: UserProfileType) {
         sessionManager.switchDemoProfile(profileType)
+    }
+
+    fun triggerManualCloudSync() {
+        if (session.value?.isCloudAccount != true) return
+        viewModelScope.launch {
+            cloudSyncEngine.pullCustomerEventCatalog()
+            when (val res = cloudSyncEngine.syncAllPendingCloudEvents()) {
+                is CloudSyncRunResult.Success -> postMessage(
+                    if (res.pushed == 0 && res.pulled == 0) "Cloud is up to date."
+                    else "Cloud synced (${res.pushed} sent, ${res.pulled} received)."
+                )
+                is CloudSyncRunResult.RetryableError -> {
+                    CloudSyncScheduler.enqueueImmediateSync(container.app)
+                    postMessage("Server unreachable; offline changes queued for auto-sync.")
+                }
+                is CloudSyncRunResult.SkippedDemoOrSignedOut -> Unit
+            }
+        }
     }
 
     fun navigateTo(dest: AppDestination) {
@@ -368,11 +561,65 @@ class FunColViewModel(val container: FunColContainer) : ViewModel() {
         _hideAmounts.value = !_hideAmounts.value
     }
 
-    // --- Event Creation Flow (Section 3) ---
+    // --- Event Creation Flow (Section 3 + Commercial Cloud Activation) ---
 
     fun startCreateEventFlow() {
-        val profile = session.value?.profileType ?: UserProfileType.FAMILY
+        val active = session.value
+        val profile = active?.profileType ?: UserProfileType.FAMILY
         navigateTo(AppDestination.PaymentActivation(profile))
+        if (active?.isCloudAccount == true) {
+            loadCloudPricing(profile, promoCode = null)
+        }
+    }
+
+    fun loadCloudPricing(profileType: UserProfileType, promoCode: String? = null) {
+        viewModelScope.launch {
+            _isPricingLoading.value = true
+            _cloudPricingError.value = null
+            cloudSyncEngine.fetchPricingAndResumable(profileType, promoCode).fold(
+                onSuccess = { bundle ->
+                    _cloudPricingBundle.value = bundle
+                },
+                onFailure = { err ->
+                    _cloudPricingError.value = err.message ?: "Could not load pricing from server."
+                }
+            )
+            _isPricingLoading.value = false
+        }
+    }
+
+    fun activateCloudFreeOrPromo(profileType: UserProfileType, promoCode: String?) {
+        viewModelScope.launch {
+            _isPricingLoading.value = true
+            _cloudPricingError.value = null
+            cloudSyncEngine.createCloudOrder(profile = profileType, promoCode = promoCode).fold(
+                onSuccess = { order ->
+                    if (order.status.equals("VERIFIED", ignoreCase = true)) {
+                        resumeCloudActivation(order)
+                    } else {
+                        _cloudPricingError.value =
+                            "Order ${order.orderId} created (${order.status}). Online checkout is currently disabled — request manual activation from FunCol admin or apply a free promo code."
+                    }
+                },
+                onFailure = { err ->
+                    _cloudPricingError.value = err.message ?: "Could not activate event order."
+                }
+            )
+            _isPricingLoading.value = false
+        }
+    }
+
+    fun resumeCloudActivation(order: EventOrderDto) {
+        val profile = CloudProfileMapper.fromApi(order.profile)
+        val label = order.activation?.activationType ?: order.provider
+        val draft = DraftEntitlementEntity(
+            draftId = "cloud:${order.orderId}",
+            profileType = profile.name,
+            feeLabel = "Verified activation ($label)",
+            status = "AVAILABLE",
+            createdAt = System.currentTimeMillis()
+        )
+        _destination.value = AppDestination.CreateEventForm(draft)
     }
 
     fun confirmDemoPaymentOk(profileType: UserProfileType) {
@@ -384,15 +631,66 @@ class FunColViewModel(val container: FunColContainer) : ViewModel() {
 
     fun submitCreateEvent(request: CreateEventRequest) {
         viewModelScope.launch {
-            repository.createEventFromDraft(request).fold(
-                onSuccess = { created ->
-                    _destination.value = AppDestination.EventCreated(created)
-                },
-                onFailure = { err ->
-                    postMessage(err.message ?: "Could not create event.")
-                }
-            )
+            if (request.draftId.startsWith("cloud:")) {
+                val orderId = request.draftId.removePrefix("cloud:")
+                val localEventId = UUID.randomUUID().toString()
+                val isoDate = normalizeEventDateIso(request.eventDate)
+                cloudSyncEngine.activateEventOnCloud(
+                    orderId = orderId,
+                    localEventId = localEventId,
+                    title = request.name.trim(),
+                    eventDate = isoDate,
+                    venue = request.venue.trim(),
+                    budgetPaise = request.budgetPaise
+                ).fold(
+                    onSuccess = { remote ->
+                        repository.createCloudBackedEvent(
+                            request = request.copy(eventDate = isoDate),
+                            cloudEventId = remote.eventId,
+                            cloudOrderId = orderId,
+                            publicCode = remote.publicCode
+                        ).fold(
+                            onSuccess = { created ->
+                                _cloudPricingBundle.value = null
+                                _destination.value = AppDestination.EventCreated(created)
+                            },
+                            onFailure = { err ->
+                                postMessage(err.message ?: "Event activated on cloud, local save failed.")
+                            }
+                        )
+                    },
+                    onFailure = { err ->
+                        postMessage(err.message ?: "Could not activate event on FunCol server.")
+                    }
+                )
+            } else {
+                repository.createEventFromDraft(request).fold(
+                    onSuccess = { created ->
+                        _destination.value = AppDestination.EventCreated(created)
+                    },
+                    onFailure = { err ->
+                        postMessage(err.message ?: "Could not create event.")
+                    }
+                )
+            }
         }
+    }
+
+    private fun normalizeEventDateIso(raw: String): String {
+        val trimmed = raw.trim()
+        if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(trimmed)) return trimmed
+        val formats = listOf("dd MMM yyyy", "d MMM yyyy", "dd/MM/yyyy", "dd-MM-yyyy")
+        for (pattern in formats) {
+            runCatching {
+                val parser = java.text.SimpleDateFormat(pattern, java.util.Locale.ENGLISH)
+                parser.isLenient = false
+                val parsed = parser.parse(trimmed)
+                if (parsed != null) {
+                    return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(parsed)
+                }
+            }
+        }
+        return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
     }
 
     // --- Gift Desk & Corrections ---
