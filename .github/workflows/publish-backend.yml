@@ -1,0 +1,43 @@
+name: Publish Backend
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Backend/**'
+      - '.github/workflows/publish-backend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: funcol-publish
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Publish only the Backend tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          tree=$(git rev-parse HEAD:Backend)
+          test "$(git cat-file -t "$tree")" = tree
+          if git ls-tree -r --name-only "$tree" | grep -Ei '(^|/)(\.github/|\.env($|\.)|.*\.(pem|key|sqlite3?|apk|funcolbak)$)' | grep -vE '(^|/)\.env\.example$'; then
+            echo 'Refusing private or unsupported deployment files'
+            exit 1
+          fi
+          parent=()
+          if git rev-parse --verify --quiet refs/remotes/origin/Publish; then
+            if [[ $(git rev-parse origin/Publish^{tree}) == "$tree" ]]; then exit 0; fi
+            parent=(-p origin/Publish)
+          fi
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m "Publish Backend from $(git rev-parse HEAD)")
+          git push origin "$commit:refs/heads/Publish"
