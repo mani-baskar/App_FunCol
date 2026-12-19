@@ -1,0 +1,130 @@
+{% extends "admin/base.html" %}
+{% block title %}Pricing &amp; Promos — FunCol Admin{% endblock %}
+{% block content %}
+<h1>Event Pricing &amp; Promotional Offers</h1>
+<p class="muted">Configure per-event one-time fees, temporary promotional pricing, free launch toggles, and promo codes without modifying source code.</p>
+
+<div class="form-row">
+  {% for label, prof, cfg in [('Family Member Pricing', 'FAMILY', family_cfg), ('Event Manager (Planner) Pricing', 'PLANNER', planner_cfg)] %}
+  <div class="card">
+    <h3>{{ label }}</h3>
+    <form method="post" action="{{ url_for('admin.pricing_page') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="form_kind" value="pricing">
+      <input type="hidden" name="profile" value="{{ prof }}">
+
+      <label>Standard One-Time Event Fee (INR)</label>
+      <input name="fee_inr" type="number" step="0.01" min="0" required value="{{ (cfg.fee_paise / 100) if cfg else '' }}" placeholder="e.g. 499">
+
+      <label>Promotional Price (INR, leave blank if none)</label>
+      <input name="promo_fee_inr" type="number" step="0.01" min="0" value="{{ (cfg.promo_fee_paise / 100) if (cfg and cfg.promo_fee_paise is not none) else '' }}" placeholder="e.g. 299">
+
+      <label>Promotional Banner Label</label>
+      <input name="promo_label" value="{{ cfg.promo_label if (cfg and cfg.promo_label) else '' }}" placeholder="e.g. Launch Offer">
+
+      <div class="form-row">
+        <div>
+          <label>Promo Starts (YYYY-MM-DD HH:MM UTC)</label>
+          <input name="promo_starts_at" value="{{ cfg.promo_starts_at.strftime('%Y-%m-%d %H:%M') if (cfg and cfg.promo_starts_at) else '' }}" placeholder="Optional">
+        </div>
+        <div>
+          <label>Promo Ends (YYYY-MM-DD HH:MM UTC)</label>
+          <input name="promo_ends_at" value="{{ cfg.promo_ends_at.strftime('%Y-%m-%d %H:%M') if (cfg and cfg.promo_ends_at) else '' }}" placeholder="Optional">
+        </div>
+      </div>
+
+      <label class="checkbox-label">
+        <input type="checkbox" name="free_activation_enabled" {% if cfg and cfg.free_activation_enabled %}checked{% endif %}>
+        Enable Free Event Activation (₹0) for {{ prof }}
+      </label>
+
+      <label class="checkbox-label">
+        <input type="checkbox" name="is_active" {% if not cfg or cfg.is_active %}checked{% endif %}>
+        Pricing Active (Allow New Event Orders)
+      </label>
+
+      <div style="margin-top:14px;">
+        <button type="submit" class="btn">Save {{ prof }} Pricing</button>
+      </div>
+    </form>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h3>Create / Update Promo Code</h3>
+  <form method="post" action="{{ url_for('admin.pricing_page') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="form_kind" value="promo">
+    <div class="form-row">
+      <div>
+        <label>Promo Code</label>
+        <input name="code" required minlength="3" maxlength="40" placeholder="e.g. FIRST100">
+      </div>
+      <div>
+        <label>Profile Scope</label>
+        <select name="profile_scope">
+          <option value="ALL">ALL</option>
+          <option value="FAMILY">FAMILY</option>
+          <option value="PLANNER">PLANNER</option>
+        </select>
+      </div>
+      <div>
+        <label>Discount Type</label>
+        <select name="discount_type">
+          <option value="FREE">FREE (100% Free Event)</option>
+          <option value="PERCENT">PERCENT (% off)</option>
+          <option value="FIXED">FIXED (₹ off)</option>
+        </select>
+      </div>
+      <div>
+        <label>Discount Value (% or ₹)</label>
+        <input name="discount_value" type="number" step="0.01" min="0" value="0">
+      </div>
+      <div>
+        <label>Max Redemptions (blank = unlimited)</label>
+        <input name="max_redemptions" type="number" min="1" placeholder="e.g. 100">
+      </div>
+      <div>
+        <label>Valid Until (YYYY-MM-DD HH:MM UTC)</label>
+        <input name="valid_until" placeholder="Optional">
+      </div>
+    </div>
+    <label>Internal Notes</label>
+    <input name="notes" placeholder="e.g. Early adopters promo">
+    <label class="checkbox-label">
+      <input type="checkbox" name="is_active" checked> Active
+    </label>
+    <div style="margin-top:12px;">
+      <button type="submit" class="btn">Save Promo Code</button>
+    </div>
+  </form>
+</div>
+
+<div class="card table-wrap">
+  <h3>Configured Promo Codes ({{ promos|length }})</h3>
+  <table>
+    <thead><tr><th>Code</th><th>Scope</th><th>Type</th><th>Value</th><th>Usage</th><th>Valid Until</th><th>Status</th><th>Notes</th></tr></thead>
+    <tbody>
+      {% for p in promos %}
+      <tr>
+        <td><code>{{ p.code }}</code></td>
+        <td>{{ p.profile_scope }}</td>
+        <td>{{ p.discount_type }}</td>
+        <td>
+          {% if p.discount_type == 'FREE' %}100% FREE
+          {% elif p.discount_type == 'PERCENT' %}{{ p.discount_value }}%
+          {% else %}{{ paise_to_inr(p.discount_value) }}{% endif %}
+        </td>
+        <td>{{ p.redemption_count }} / {{ p.max_redemptions or '∞' }}</td>
+        <td>{{ p.valid_until.strftime('%Y-%m-%d %H:%M') if p.valid_until else 'No expiry' }}</td>
+        <td><span class="badge {{ 'badge-ok' if p.is_active else 'badge-danger' }}">{{ 'ACTIVE' if p.is_active else 'INACTIVE' }}</span></td>
+        <td>{{ p.notes or '—' }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" class="muted">No promo codes configured yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

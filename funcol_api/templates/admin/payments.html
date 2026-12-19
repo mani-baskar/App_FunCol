@@ -1,0 +1,59 @@
+{% extends "admin/base.html" %}
+{% block title %}Payments &amp; Activations — FunCol Admin{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+  <h1 style="margin:0;">Payments, Activations &amp; Refunds</h1>
+  <div>
+    <a class="btn btn-sm {{ '' if mode_filter == 'ALL' else 'btn-secondary' }}" href="{{ url_for('admin.payments_page', mode='ALL') }}">All</a>
+    <a class="btn btn-sm {{ '' if mode_filter == 'LIVE' else 'btn-secondary' }}" href="{{ url_for('admin.payments_page', mode='LIVE') }}">LIVE Only</a>
+    <a class="btn btn-sm {{ '' if mode_filter == 'TEST' else 'btn-secondary' }}" href="{{ url_for('admin.payments_page', mode='TEST') }}">TEST Only</a>
+  </div>
+</div>
+
+<div class="card table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Order / Date</th>
+        <th>Customer</th>
+        <th>Profile</th>
+        <th>Mode</th>
+        <th>Type</th>
+        <th>Amount</th>
+        <th>Event</th>
+        <th>Status / Refund</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for o, a, c, e in rows %}
+      <tr>
+        <td><code>{{ o.order_id }}</code><div class="muted">{{ o.created_at.strftime('%Y-%m-%d %H:%M') }}</div></td>
+        <td><a href="{{ url_for('admin.customer_detail', customer_id=c.customer_id) }}">{{ c.display_name }}</a></td>
+        <td>{{ o.profile }}</td>
+        <td><span class="badge {{ 'badge-ok' if o.payment_mode == 'LIVE' else 'badge-warn' }}">{{ o.payment_mode }}</span></td>
+        <td>{{ a.activation_type if a else o.provider }}<div class="muted">{{ a.activation_reason if (a and a.activation_reason) else (o.promo_code or '') }}</div></td>
+        <td><strong>{{ paise_to_inr(a.amount_paise if a else o.fee_paise) }}</strong></td>
+        <td>{% if e %}<code>{{ e.public_code }}</code>{% else %}<span class="muted">Unused (Resumable)</span>{% endif %}</td>
+        <td>
+          {% if a and a.refunded_at %}
+            <span class="badge badge-danger">REFUNDED</span>
+            <div class="muted">{{ a.refund_reason }}</div>
+          {% elif a %}
+            <span class="badge badge-ok">VERIFIED</span>
+            <form method="post" action="{{ url_for('admin.post_refund', order_id=o.order_id) }}" style="margin-top:6px;display:flex;gap:4px;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input name="reason" required placeholder="Refund reason" style="padding:4px 6px;font-size:0.8rem;">
+              <button type="submit" class="btn btn-sm btn-danger">Refund</button>
+            </form>
+          {% else %}
+            <span class="badge">{{ o.status }}</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" class="muted">No orders recorded yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

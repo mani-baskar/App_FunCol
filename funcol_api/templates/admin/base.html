@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}FunCol Admin{% endblock %}</title>
+  <style>
+    :root {
+      --bg: #f6f7fb; --surface: #ffffff; --border: #e2e6ef;
+      --text: #162033; --muted: #5a657a; --primary: #0f766e;
+      --primary-dark: #115e59; --danger: #b91c1c; --warn: #b45309; --ok: #15803d;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.45; }
+    header { background: var(--primary-dark); color: #fff; padding: 12px 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    header .brand { font-weight: 700; font-size: 1.05rem; letter-spacing: 0.3px; }
+    nav { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    nav a { color: #e2f5f3; text-decoration: none; font-size: 0.92rem; padding: 6px 10px; border-radius: 6px; }
+    nav a:hover { background: rgba(255,255,255,0.14); color: #fff; }
+    .container { max-width: 1180px; margin: 20px auto; padding: 0 16px 40px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 20px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .kpi-label { font-size: 0.82rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .kpi-val { font-size: 1.65rem; font-weight: 700; margin-top: 4px; color: var(--text); }
+    h1, h2, h3 { margin-top: 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: #f8fafc; color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: uppercase; }
+    .table-wrap { overflow-x: auto; }
+    input, select, textarea { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.92rem; background: #fff; }
+    label { display: block; font-size: 0.85rem; font-weight: 600; margin: 8px 0 4px; color: var(--muted); }
+    .btn { display: inline-block; background: var(--primary); color: #fff; border: none; padding: 8px 14px; border-radius: 6px; font-size: 0.9rem; font-weight: 600; cursor: pointer; text-decoration: none; }
+    .btn:hover { background: var(--primary-dark); }
+    .btn-danger { background: var(--danger); }
+    .btn-secondary { background: #475569; }
+    .btn-sm { padding: 5px 10px; font-size: 0.82rem; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; background: #e2e8f0; color: #334155; }
+    .badge-ok { background: #dcfce7; color: #166534; }
+    .badge-warn { background: #fef3c7; color: #92400e; }
+    .badge-danger { background: #fee2e2; color: #991b1b; }
+    .badge-info { background: #e0f2fe; color: #075985; }
+    .flash { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-weight: 500; }
+    .flash-success { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .flash-error { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    .flash-info { background: #e0f2fe; color: #075985; border: 1px solid #7dd3fc; }
+    .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .muted { color: var(--muted); font-size: 0.86rem; }
+    .inline-form { display: inline; }
+    .checkbox-label { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-top: 12px; }
+    .checkbox-label input { width: auto; }
+  </style>
+</head>
+<body>
+  {% if session.get('admin_id') %}
+  <header>
+    <div class="brand">FunCol Admin Console</div>
+    <nav>
+      <a href="{{ url_for('admin.dashboard') }}">Dashboard</a>
+      <a href="{{ url_for('admin.customers_list') }}">Customers</a>
+      <a href="{{ url_for('admin.events_list') }}">Events</a>
+      <a href="{{ url_for('admin.pricing_page') }}">Pricing &amp; Promos</a>
+      <a href="{{ url_for('admin.payments_page') }}">Payments</a>
+      <a href="{{ url_for('admin.audit_page') }}">Audit Log</a>
+      <form method="post" action="{{ url_for('admin.logout') }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn btn-sm btn-secondary">Sign Out ({{ admin_display_name }})</button>
+      </form>
+    </nav>
+  </header>
+  {% endif %}
+  <div class="container">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for cat, msg in messages %}
+        <div class="flash flash-{{ cat }}">{{ msg }}</div>
+      {% endfor %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </div>
+</body>
+</html>

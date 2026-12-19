@@ -1,0 +1,171 @@
+{% extends "admin/base.html" %}
+{% block title %}{{ customer.display_name }} — FunCol Admin{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('admin.customers_list') }}">&larr; Back to Customers</a></p>
+<h1>{{ customer.display_name }}</h1>
+<p class="muted">
+  ID: {{ customer.customer_id }} | Mobile: {{ customer.phone_e164 or customer.auth_subject }} |
+  Email: {{ customer.email or 'Not provided' }} | Profile: <strong>{{ customer.profile }}</strong> |
+  Status:
+  {% if customer.status == 'ACTIVE' %}
+    <span class="badge badge-ok">ACTIVE</span>
+  {% else %}
+    <span class="badge badge-danger">SUSPENDED ({{ customer.suspended_reason or 'No reason' }})</span>
+  {% endif %}
+</p>
+
+{% if issued_recovery_token %}
+<div class="flash flash-info">
+  <strong>One-Time Recovery Token (shown once, valid 2 hours):</strong>
+  <code style="font-size:1.1rem;margin-left:8px;">{{ issued_recovery_token }}</code>
+</div>
+{% endif %}
+
+<div class="form-row">
+  <div class="card">
+    <h3>Manual Event Activation</h3>
+    <p class="muted">Grant 1 resumable event activation for initial customers, complimentary events, or offline UPI/cash/bank payments. Recorded in Audit Log.</p>
+    <form method="post" action="{{ url_for('admin.post_manual_activation', customer_id=customer.customer_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Event Profile</label>
+      <select name="profile">
+        <option value="FAMILY" {% if customer.profile == 'FAMILY' %}selected{% endif %}>FAMILY</option>
+        <option value="PLANNER" {% if customer.profile == 'PLANNER' %}selected{% endif %}>PLANNER (Event Manager)</option>
+      </select>
+      <label>Activation Type</label>
+      <select name="activation_type">
+        <option value="MANUAL_OFFLINE">MANUAL_OFFLINE (Cash / UPI / Bank Transfer)</option>
+        <option value="COMPLIMENTARY">COMPLIMENTARY (₹0 Free / Initial Customer)</option>
+      </select>
+      <label>Amount Received (INR, 0 for Complimentary)</label>
+      <input name="amount_inr" type="number" step="0.01" min="0" value="0">
+      <label>Offline Payment Reference (UPI UTR / Receipt #)</label>
+      <input name="payment_ref" placeholder="Optional for complimentary">
+      <label>Reason (Required for Audit Log)</label>
+      <input name="reason" required placeholder="e.g. Initial launch customer / UPI UTR 123456">
+      <div style="margin-top:12px;">
+        <button type="submit" class="btn">Grant Manual Activation</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <h3>Account Controls &amp; Recovery</h3>
+    <form method="post" action="{{ url_for('admin.post_customer_status', customer_id=customer.customer_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="{{ 'suspend' if customer.status == 'ACTIVE' else 'reactivate' }}">
+      <label>{{ 'Suspension Reason' if customer.status == 'ACTIVE' else 'Reactivation Reason' }}</label>
+      <input name="reason" required placeholder="Enter mandatory audit reason">
+      <div style="margin-top:10px;">
+        {% if customer.status == 'ACTIVE' %}
+          <button type="submit" class="btn btn-danger">Suspend Account</button>
+        {% else %}
+          <button type="submit" class="btn">Reactivate Account</button>
+        {% endif %}
+      </div>
+    </form>
+
+    <hr style="margin:18px 0;border:none;border-top:1px solid var(--border);">
+
+    <h4>Assisted Account Recovery</h4>
+    <p class="muted">Generate a one-time, 2-hour reset token if the customer lost both password and recovery codes.</p>
+    <form method="post" action="{{ url_for('admin.post_customer_recovery_token', customer_id=customer.customer_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Verification Note</label>
+      <input name="reason" required placeholder="e.g. Verified customer over registered phone">
+      <div style="margin-top:10px;">
+        <button type="submit" class="btn btn-secondary">Generate One-Time Recovery Token</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card table-wrap">
+  <h3>Registered Devices ({{ devices|length }})</h3>
+  <table>
+    <thead><tr><th>Device ID</th><th>Name</th><th>Platform</th><th>App Version</th><th>Last Seen</th><th>Status</th><th>Action</th></tr></thead>
+    <tbody>
+      {% for d in devices %}
+      <tr>
+        <td><code>{{ d.device_id }}</code></td>
+        <td>{{ d.device_name or '—' }}</td>
+        <td>{{ d.platform or '—' }}</td>
+        <td>{{ d.app_version or '—' }}</td>
+        <td>{{ d.last_seen_at.strftime('%Y-%m-%d %H:%M') if d.last_seen_at else '—' }}</td>
+        <td>
+          {% if d.revoked_at %}
+            <span class="badge badge-danger">REVOKED</span>
+          {% else %}
+            <span class="badge badge-ok">ACTIVE</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if not d.revoked_at %}
+          <form method="post" action="{{ url_for('admin.post_revoke_device', device_id=d.device_id) }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="customer_id" value="{{ customer.customer_id }}">
+            <input type="hidden" name="reason" value="Admin revoked device">
+            <button type="submit" class="btn btn-sm btn-danger">Revoke</button>
+          </form>
+          {% else %}—{% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">No devices registered yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card table-wrap">
+  <h3>Customer Events — Metadata Only ({{ events|length }})</h3>
+  <p class="muted">Private gift entries, guest contacts, and financial ledgers are strictly hidden from admin access.</p>
+  <table>
+    <thead><tr><th>Code</th><th>Title</th><th>Profile</th><th>Event Date</th><th>State</th><th>Report Ver</th></tr></thead>
+    <tbody>
+      {% for e in events %}
+      <tr>
+        <td><code>{{ e.public_code }}</code></td>
+        <td>{{ e.title }}</td>
+        <td>{{ e.profile }}</td>
+        <td>{{ e.event_date }}</td>
+        <td><span class="badge">{{ e.state }}</span></td>
+        <td>v{{ e.report_version }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="muted">No events created yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card table-wrap">
+  <h3>Orders &amp; Activations ({{ orders|length }})</h3>
+  <table>
+    <thead><tr><th>Order ID</th><th>Profile</th><th>Mode</th><th>Type</th><th>Amount</th><th>Status</th><th>Reason / Ref</th></tr></thead>
+    <tbody>
+      {% for o, a in orders %}
+      <tr>
+        <td><code>{{ o.order_id }}</code></td>
+        <td>{{ o.profile }}</td>
+        <td><span class="badge {{ 'badge-ok' if o.payment_mode == 'LIVE' else 'badge-warn' }}">{{ o.payment_mode }}</span></td>
+        <td>{{ a.activation_type if a else o.provider }}</td>
+        <td>{{ paise_to_inr(a.amount_paise if a else o.fee_paise) }}</td>
+        <td>
+          {% if a and a.refunded_at %}
+            <span class="badge badge-danger">REFUNDED</span>
+          {% elif a %}
+            <span class="badge badge-ok">VERIFIED</span>
+          {% else %}
+            <span class="badge">{{ o.status }}</span>
+          {% endif %}
+        </td>
+        <td>{{ (a.activation_reason or a.transaction_ref) if a else (o.promo_code or '—') }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">No orders yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

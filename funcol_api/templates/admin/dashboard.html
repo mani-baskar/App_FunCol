@@ -1,0 +1,89 @@
+{% extends "admin/base.html" %}
+{% block title %}Dashboard — FunCol Admin{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+  <h1 style="margin:0;">Platform Overview</h1>
+  <div>
+    {% if metrics.razorpay_enabled %}
+      <span class="badge badge-ok">Razorpay Live: ENABLED</span>
+    {% else %}
+      <span class="badge badge-warn">Razorpay Live: DISABLED (Manual &amp; Promo Mode)</span>
+    {% endif %}
+    {% if metrics.test_payments_enabled %}
+      <span class="badge badge-info">Sandbox Test Mode: ON</span>
+    {% endif %}
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <div class="kpi-label">Total Customers</div>
+    <div class="kpi-val">{{ metrics.total_customers }}</div>
+    <div class="muted">Suspended: {{ metrics.suspended_customers }}</div>
+  </div>
+  <div class="card">
+    <div class="kpi-label">Active Events</div>
+    <div class="kpi-val">{{ metrics.active_events }}</div>
+    <div class="muted">Total Created: {{ metrics.total_events }}</div>
+  </div>
+  <div class="card">
+    <div class="kpi-label">Active Devices</div>
+    <div class="kpi-val">{{ metrics.active_devices }}</div>
+    <div class="muted">Free / Promo Activations: {{ metrics.complimentary_activations }}</div>
+  </div>
+  <div class="card">
+    <div class="kpi-label">Today Net Revenue (LIVE)</div>
+    <div class="kpi-val">{{ paise_to_inr(metrics.today_net_paise) }}</div>
+    <div class="muted">Excludes TEST &amp; Complimentary</div>
+  </div>
+  <div class="card">
+    <div class="kpi-label">This Month Net Revenue</div>
+    <div class="kpi-val">{{ paise_to_inr(metrics.month_net_paise) }}</div>
+    <div class="muted">All-Time Net: {{ paise_to_inr(metrics.total_net_paise) }}</div>
+  </div>
+</div>
+
+<div class="form-row">
+  <div class="card">
+    <h3>Daily Live Revenue</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Date (UTC)</th><th>Gross</th><th>Refunds</th><th>Net</th></tr></thead>
+        <tbody>
+          {% for r in metrics.daily_revenue %}
+          <tr>
+            <td>{{ r.period }}</td>
+            <td>{{ paise_to_inr(r.gross_paise) }}</td>
+            <td>{{ paise_to_inr(r.refund_paise) }}</td>
+            <td><strong>{{ paise_to_inr(r.net_paise) }}</strong></td>
+          </tr>
+          {% else %}
+          <tr><td colspan="4" class="muted">No live paid activations recorded yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Monthly Live Revenue</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Month</th><th>Gross</th><th>Refunds</th><th>Net</th></tr></thead>
+        <tbody>
+          {% for r in metrics.monthly_revenue %}
+          <tr>
+            <td>{{ r.period }}</td>
+            <td>{{ paise_to_inr(r.gross_paise) }}</td>
+            <td>{{ paise_to_inr(r.refund_paise) }}</td>
+            <td><strong>{{ paise_to_inr(r.net_paise) }}</strong></td>
+          </tr>
+          {% else %}
+          <tr><td colspan="4" class="muted">No monthly live revenue yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

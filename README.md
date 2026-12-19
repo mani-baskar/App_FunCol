@@ -1,23 +1,50 @@
-# FunCol API data contract
+# FunCol Commercial Backend
 
-Edit Backend/ on main. GitHub Actions mirrors its contents to the root of Publish. Treat Publish as generated. Configure api.funcol.kallah.in to check out Publish into a private Python application directory. Serve only the Python entry point through the host's application manager. Keep the database, environment, uploads, backups and virtualenv outside checkout. Never expose SQL, source or Git metadata through static HTTP. No runtime has been provisioned yet.
+Python **Flask + SQLAlchemy + Alembic** commercial backend and **Web Admin Panel** for FunCol (`https://api.funcol.kallah.in/api/v1`), built for affordable **cPanel Python Application (Passenger WSGI) + MySQL / MariaDB** hosting.
 
-## Database
+## Key Capabilities
+- **Customer Accounts & Recovery**: Simple registration with mobile number, display name, and password (email optional); scrypt password hashing; JWT access tokens + rotating hashed refresh tokens; 8 one-time recovery codes + admin-assisted 2-hour recovery tokens.
+- **Commercial Event Activation**: One-time per-event pricing configured via Admin Panel (no hardcoded prices, no subscriptions). Supports promotional pricing windows, promo codes (`FREE` / `PERCENT` / `FIXED`), free launch toggles, and Admin manual/complimentary activations. **Razorpay is disabled by default** (`RAZORPAY_ENABLED=false`) until live credentials are provided.
+- **Strict 1-Activation = 1-Event**: Enforced both in service logic and database `UNIQUE(order_id)` + composite foreign keys.
+- **Free Team Joining & Cloud Sync**: Joining an existing event and counter helper devices are always ₹0. Idempotent `sync/push` and cursor `sync/pull` with AES-256-GCM operation logs, modified-replay conflict protection, Counter role isolation, and revoked-device quarantine.
+- **Encrypted Cloud Backups**: Owner-only `.funcolbak` uploads stored outside webroot under `STORAGE_ROOT`.
+- **Privacy-Preserving Web Admin Console (`/admin`)**: Customer search, device management, manual activations, pricing/promo management, live vs. test payment tracking, daily/monthly platform revenue, suspension/reactivation, and audit logs — with **zero access** to customer private gifts, guests, or ledgers.
 
-database/001_core.sql is the baseline for an empty database. Validate against the host engine before deploying. Use transactional storage, enforced foreign keys and checks, Unicode including Tamil, case-sensitive canonical IDs and UTC timestamps. Configure MySQL with InnoDB and utf8mb4. Use versioned migrations and a separate migration principal. Add later changes as numbered migrations. Use a staging restore and verify record counts before production migration.
+## Project Structure
+```text
+Backend/
+├── passenger_wsgi.py              # cPanel Passenger WSGI entrypoint
+├── requirements.txt               # Production dependencies
+├── requirements-dev.txt           # Test dependencies (pytest)
+├── .env.example                   # Safe environment template (Razorpay OFF by default)
+├── alembic.ini                    # Alembic migration configuration
+├── database/
+│   ├── 001_core.sql               # Core InnoDB customer-isolated schema (preserved)
+│   └── 002_commercial_extensions.sql
+├── migrations/                    # Alembic migrations (001 + 002)
+├── funcol_api/
+│   ├── app.py                     # Flask application factory
+│   ├── config.py                  # Env-only configuration
+│   ├── models.py                  # SQLAlchemy 2.0 ORM models
+│   ├── security.py                # scrypt, JWT, AES-256-GCM, phone normalization
+│   ├── cli.py                     # SSH/cPanel CLI (generate-secrets, create-admin)
+│   ├── services/                  # Auth, Payments, Events, Invites, Sync, Accounting, Backups, Admin
+│   ├── routes/                    # API v1 blueprints + /admin web routes
+│   └── templates/admin/           # Responsive self-contained Admin UI templates
+├── tests/                         # Phased pytest suites (Phases 1–4)
+└── docs/
+    ├── DEPLOYMENT_CPANEL.md       # Complete cPanel, MySQL, Alembic & First Admin guide
+    ├── API.md                     # REST API v1 specification
+    └── INTEGRATION_TEST_CASES.md  # Backend + Android integration test plan
+```
 
-## Customer and event lifecycle
+## Quick Local Verification
+```bash
+pip install -r Backend/requirements-dev.txt
+pytest -vv Backend/tests
+```
 
-Registration, exploration and joining are free. A customer can own zero or many events and help at someone else's event. Map authenticated issuer and subject to customers. Devices belong to customers. Only an active grant for that exact event and device permits access. For owner actions also match events.customer_id to the authenticated customer. Enforce one active owner device under an event lock. Redeem one-time invitations atomically with owner approval and expiry checks. Public codes only locate events.
-
-1. Quote the configured Family or Planner rate from the registered profile. Block checkout if unset. Snapshot the profile and price in event_orders. Reuse the same customer request ID and provider idempotency key for retries. Keep one resumable checkout per draft.
-2. Lock the order and verify provider signature, amount, currency, customer and cancellation state server-side. Insert event_activations only on verified settlement. Return the same activation on identical retries. Reconcile unexpected duplicate captures. A verified order without an event is a resumable entitlement.
-3. Lock the activation, reject refunds, and create the event, owner grant and audit record atomically. Return the existing event on repeat saves. UNIQUE on events.order_id prevents reuse. Reopen, device recovery, helpers, reports and backups incur no new charge. Map legacy Room IDs explicitly. Keep pilot events local until a migration policy exists.
-4. FunCol gross receipts sum fee_paise by verified_at for verified orders. Subtract full refunds by refunded_at for the reporting period. Record partial refunds separately before supporting them. Exclude gifts, planner client payments, expenses and vendor payments from platform revenue.
-
-## Event isolation
-- Every repository query, join, cache key, export and file lookup must include the globally unique event ID. Composite keys protect relationships. Read isolation requires server authorization. Counters get only their station's records. Restrict review, closure, reports and restore to owners. Keep private reciprocal history, printer queues, temporary IDs and demo data local. Encrypt sensitive payloads and contact fields using managed keys. Use event-specific keyed phone lookup values. Do not log bodies, tokens or phone numbers.
-- For sync, lock the event row, validate membership and state, check op_id and canonical payload hash, then increment last_seq and insert the operation, ledger changes and audit entry in one transaction. Return the original result on identical retry. Reject modified replays. Derive station from the authenticated device and validate receipt uniqueness. Quarantine late revoked-device submissions without inserting financial rows. Owner review appends a separate sequenced decision and applies the original at most once. Publish changes only after commit. Read seq greater than cursor in ascending bounded pages with role filtering. Never use client clocks for ordering.
-- One receipt has one or more lines. Use integer paise and milligrams. Exclude superseded gifts with NOT EXISTS on replaces_id. Reject cross-station or cyclic corrections. Count confirmed and pending at receipt level per AccountingEngine. Sum only confirmed monetary lines. Exclude pending, returned, metal and article estimates from cash. Keep cash counts as snapshots. Preserve report versions, freeze/close and reasoned reopen in the audit trail.
-- Extend the baseline before cloud rollout for remaining Room metadata, planner tasks, invite approval, and archive metadata. Preserve offline IDs via explicit mappings. Store files in private object storage. Use keyset pagination, bounded batches and per-customer quotas. Run query plans with realistic event size skew before adding partitions. Test concurrent retries, cross-event denial, recovery and restore in staging. Schedule encrypted backups, restore drills and customer-specific retention and deletion.
-
+## Documentation
+- **cPanel & MySQL Deployment + First Admin Setup**: [`docs/DEPLOYMENT_CPANEL.md`](docs/DEPLOYMENT_CPANEL.md)
+- **REST API v1 Reference**: [`docs/API.md`](docs/API.md)
+- **Test Cases**: [`docs/INTEGRATION_TEST_CASES.md`](docs/INTEGRATION_TEST_CASES.md)
